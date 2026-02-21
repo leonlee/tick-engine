@@ -1,0 +1,28 @@
+# Tick Engine Configuration
+# Environment variables with TICK_ prefix override any value below.
+# Example: TICK_DB_URL overrides [db] url.
+
+[db]
+url = ""  # Required: set via TICK_DB_URL
+max_conns = 25
+min_conns = 5
+lease_max_conns = 5
+lease_min_conns = 2
+partition_count = 16
+
+[lease]
+ttl = "30s"
+renew_interval = "10s"
+stale_threshold = "60s"
+
+[log]
+level = "info"
+format = "json"
+
+[scheduler]
+scan_window = "5m"
+promotion_window = "2m"
+tick_size = "1s"
+batch_size = 100
+max_inflight = 1000
+misfire_grace_ms = 60000

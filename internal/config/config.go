@@ -1,0 +1,216 @@
+// Package config provides application configuration loading and validation.
+// Configuration is loaded from a TOML file with TICK_ prefixed environment
+// variable overrides. Missing required values cause immediate startup failure.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/knadh/koanf/parsers/toml"
+	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
+)
+
+// Config is the top-level application configuration.
+type Config struct {
+	DB        DBConfig        `koanf:"db"`
+	Lease     LeaseConfig     `koanf:"lease"`
+	Log       LogConfig       `koanf:"log"`
+	Scheduler SchedulerConfig `koanf:"scheduler"`
+}
+
+// DBConfig holds database connection and pool settings.
+type DBConfig struct {
+	URL            string `koanf:"url"`             // Required. PostgreSQL connection string for general pool.
+	MaxConns       int32  `koanf:"max_conns"`       // Default: 25
+	MinConns       int32  `koanf:"min_conns"`       // Default: 5
+	LeasePoolURL   string `koanf:"lease_pool_url"`  // Optional. Falls back to URL if empty.
+	LeaseMaxConns  int32  `koanf:"lease_max_conns"` // Default: 5
+	LeaseMinConns  int32  `koanf:"lease_min_conns"` // Default: 2
+	PartitionCount int    `koanf:"partition_count"`  // Default: 16
+}
+
+// LeaseConfig holds partition lease timing settings.
+type LeaseConfig struct {
+	TTL            time.Duration `koanf:"ttl"`              // Default: 30s
+	RenewInterval  time.Duration `koanf:"renew_interval"`   // Default: 10s
+	StaleThreshold time.Duration `koanf:"stale_threshold"`  // Default: 60s
+}
+
+// LogConfig holds logging settings.
+type LogConfig struct {
+	Level  string `koanf:"level"`  // Default: "info"
+	Format string `koanf:"format"` // Default: "json"
+}
+
+// SchedulerConfig holds scheduler loop settings.
+type SchedulerConfig struct {
+	ScanWindow      time.Duration `koanf:"scan_window"`      // Default: 5m
+	PromotionWindow time.Duration `koanf:"promotion_window"` // Default: 2m
+	TickSize        time.Duration `koanf:"tick_size"`         // Default: 1s
+	BatchSize       int           `koanf:"batch_size"`        // Default: 100
+	MaxInflight     int           `koanf:"max_inflight"`      // Default: 1000
+	MisfireGraceMs  int64         `koanf:"misfire_grace_ms"`  // Default: 60000
+}
+
+// DefaultConfigPath is the default config file location.
+const DefaultConfigPath = "config.toml"
+
+// Load reads configuration from a TOML file at path and overlays TICK_
+// prefixed environment variables. If path is the default and the file does
+// not exist, loading continues with env-only configuration. An explicit
+// non-default path that does not exist returns an error.
+func Load(path string) (*Config, error) {
+	k := koanf.New(".")
+
+	// Load TOML file. Missing default path is acceptable.
+	if err := k.Load(file.Provider(path), toml.Parser()); err != nil {
+		if path != DefaultConfigPath || !os.IsNotExist(err) {
+			return nil, fmt.Errorf("load config file: %w", err)
+		}
+		// Default path missing — continue with env-only config.
+	}
+
+	// Overlay TICK_ prefixed environment variables.
+	// The callback maps e.g. TICK_DB_URL -> db.url, TICK_DB_MAX_CONNS -> db.max_conns,
+	// TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size.
+	if err := k.Load(env.Provider("TICK_", ".", envCallback), nil); err != nil {
+		return nil, fmt.Errorf("load env vars: %w", err)
+	}
+
+	var cfg Config
+	if err := k.Unmarshal("", &cfg); err != nil {
+		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	cfg.applyDefaults()
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+
+	return &cfg, nil
+}
+
+// envCallback transforms TICK_ prefixed environment variable names into
+// koanf key paths. It strips the TICK_ prefix, lowercases the remainder,
+// and replaces the first underscore (section boundary) with ".".
+// Subsequent underscores within the section key are preserved.
+//
+// Examples:
+//
+//	TICK_DB_URL          -> db.url
+//	TICK_DB_MAX_CONNS    -> db.max_conns
+//	TICK_LEASE_TTL       -> lease.ttl
+//	TICK_LOG_LEVEL       -> log.level
+//	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
+func envCallback(s string) string {
+	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
+	for _, prefix := range []string{"scheduler", "lease", "log", "db"} {
+		if strings.HasPrefix(key, prefix+"_") {
+			return prefix + "." + key[len(prefix)+1:]
+		}
+	}
+	return key
+}
+
+// applyDefaults sets zero-value fields to their documented defaults.
+func (c *Config) applyDefaults() {
+	// DB defaults
+	if c.DB.MaxConns == 0 {
+		c.DB.MaxConns = 25
+	}
+	if c.DB.MinConns == 0 {
+		c.DB.MinConns = 5
+	}
+	if c.DB.LeaseMaxConns == 0 {
+		c.DB.LeaseMaxConns = 5
+	}
+	if c.DB.LeaseMinConns == 0 {
+		c.DB.LeaseMinConns = 2
+	}
+	if c.DB.PartitionCount == 0 {
+		c.DB.PartitionCount = 16
+	}
+
+	// Lease defaults
+	if c.Lease.TTL == 0 {
+		c.Lease.TTL = 30 * time.Second
+	}
+	if c.Lease.RenewInterval == 0 {
+		c.Lease.RenewInterval = 10 * time.Second
+	}
+	if c.Lease.StaleThreshold == 0 {
+		c.Lease.StaleThreshold = 60 * time.Second
+	}
+
+	// Log defaults
+	if c.Log.Level == "" {
+		c.Log.Level = "info"
+	}
+	if c.Log.Format == "" {
+		c.Log.Format = "json"
+	}
+
+	// Scheduler defaults
+	if c.Scheduler.ScanWindow == 0 {
+		c.Scheduler.ScanWindow = 5 * time.Minute
+	}
+	if c.Scheduler.PromotionWindow == 0 {
+		c.Scheduler.PromotionWindow = 2 * time.Minute
+	}
+	if c.Scheduler.TickSize == 0 {
+		c.Scheduler.TickSize = 1 * time.Second
+	}
+	if c.Scheduler.BatchSize == 0 {
+		c.Scheduler.BatchSize = 100
+	}
+	if c.Scheduler.MaxInflight == 0 {
+		c.Scheduler.MaxInflight = 1000
+	}
+	if c.Scheduler.MisfireGraceMs == 0 {
+		c.Scheduler.MisfireGraceMs = 60000
+	}
+}
+
+// Validate checks all configuration invariants and returns a combined error
+// listing every violation (not just the first).
+func (c *Config) Validate() error {
+	var errs []error
+
+	if c.DB.URL == "" {
+		errs = append(errs, errors.New("db.url is required"))
+	}
+	if c.DB.MaxConns <= 0 {
+		errs = append(errs, fmt.Errorf("db.max_conns must be > 0, got %d", c.DB.MaxConns))
+	}
+	if c.DB.PartitionCount <= 0 || !isPowerOfTwo(c.DB.PartitionCount) {
+		errs = append(errs, fmt.Errorf("db.partition_count must be > 0 and a power of 2, got %d", c.DB.PartitionCount))
+	}
+	if c.Lease.TTL <= 0 {
+		errs = append(errs, fmt.Errorf("lease.ttl must be > 0, got %s", c.Lease.TTL))
+	}
+	if c.Lease.RenewInterval >= c.Lease.TTL {
+		errs = append(errs, fmt.Errorf("lease.renew_interval (%s) must be < lease.ttl (%s)", c.Lease.RenewInterval, c.Lease.TTL))
+	}
+
+	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
+	if !validLevels[c.Log.Level] {
+		errs = append(errs, fmt.Errorf("log.level must be one of [debug, info, warn, error], got %q", c.Log.Level))
+	}
+
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// isPowerOfTwo returns true if n is a positive power of two.
+func isPowerOfTwo(n int) bool {
+	return n > 0 && (n&(n-1)) == 0
+}
