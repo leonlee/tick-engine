@@ -53,9 +53,9 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 02-01-PLAN.md — Schema migration (partition_id columns) + config updates + FNV-1a partition hasher
-- [ ] 02-02-PLAN.md — Lease store + FencedExec helper via TDD (acquire, renew, release, fencing)
-- [ ] 02-03-PLAN.md — Raft cluster membership + consistent hashing ring for partition assignment
+- [x] 02-01-PLAN.md — Schema migration (partition_id columns) + config updates + FNV-1a partition hasher
+- [x] 02-02-PLAN.md — Lease store + FencedExec helper via TDD (acquire, renew, release, fencing)
+- [x] 02-03-PLAN.md — Raft cluster membership + consistent hashing ring for partition assignment
 - [ ] 02-04-PLAN.md — Lease lifecycle manager (renewal loop, rebalancing, shutdown) + debug endpoint
 
 ### Phase 3: Schedule Management API

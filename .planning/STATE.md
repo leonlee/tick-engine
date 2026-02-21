@@ -74,10 +74,10 @@ None yet.
 
 - [Phase 1]: sqlc vs hand-written pgx queries decision needed during storage layer implementation
 - [Phase 1]: ~~Partition count initial value~~ RESOLVED: 16 partitions default (01-01)
-- [Phase 2]: Fencing token enforcement pattern in pgx has limited Go-specific examples; may need proof-of-concept
+- [Phase 2]: ~~Fencing token enforcement pattern~~ RESOLVED: Convention-based FencedExec with RowsAffected check (02-02)
 
 ## Session Continuity
 
 Last session: 2026-02-21
-Stopped at: Completed 02-03-PLAN.md (Raft cluster membership and consistent hashing ring)
-Resume file: .planning/phases/02-partition-lease-infrastructure/02-03-SUMMARY.md
+Stopped at: Completed 02-02-PLAN.md (lease store and fenced execution)
+Resume file: .planning/phases/02-partition-lease-infrastructure/02-02-SUMMARY.md

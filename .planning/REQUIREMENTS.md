@@ -53,7 +53,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [ ] **FAIL-01**: Failed jobs automatically retry per their configured retry policy
 - [x] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
 - [ ] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
-- [ ] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
+- [x] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
 - [ ] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
 - [ ] **FAIL-06**: Partition rebalance rebuilds time wheel from DB and reconciles in-flight jobs
 
@@ -129,7 +129,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | FAIL-01 | Phase 5 | Pending |
 | FAIL-02 | Phase 2 | Complete |
 | FAIL-03 | Phase 5 | Pending |
-| FAIL-04 | Phase 2 | Pending |
+| FAIL-04 | Phase 2 | Complete |
 | FAIL-05 | Phase 5 | Pending |
 | FAIL-06 | Phase 6 | Pending |
 
