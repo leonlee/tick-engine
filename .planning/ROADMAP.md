@@ -12,7 +12,7 @@ Tick Engine goes from empty repository to a production-ready distributed schedul
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Schema and Domain Foundation** - Database schema, Go domain types, configuration, and connection pooling
+- [x] **Phase 1: Schema and Domain Foundation** - Database schema, Go domain types, configuration, and connection pooling
 - [ ] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
 - [ ] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging
 - [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
@@ -38,8 +38,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 Plans:
 - [x] 01-01-PLAN.md — Project scaffold + SQL migrations (Go module, dependencies, 10 migration files)
-- [ ] 01-02-PLAN.md — Domain types + state machines via TDD (all entity structs, FSM transitions, tests)
-- [ ] 01-03-PLAN.md — Configuration + storage infrastructure (TOML/env config, dual connection pools, migration runner)
+- [x] 01-02-PLAN.md — Domain types + state machines via TDD (all entity structs, FSM transitions, tests)
+- [x] 01-03-PLAN.md — Configuration + storage infrastructure (TOML/env config, dual connection pools, migration runner)
 
 ### Phase 2: Partition Lease Infrastructure
 **Goal**: Scheduler nodes can acquire, hold, and release partition leases with fencing tokens that prevent split-brain corruption
@@ -174,7 +174,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Schema and Domain Foundation | 1/3 | In Progress | - |
+| 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
 | 2. Partition Lease Infrastructure | 0/? | Not started | - |
 | 3. Schedule Management API | 0/? | Not started | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |

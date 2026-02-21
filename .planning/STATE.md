@@ -10,28 +10,28 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 1 of 9 (Schema and Domain Foundation)
-Plan: 1 of 3 in current phase
-Status: Executing
-Last activity: 2026-02-21 -- Completed 01-01-PLAN.md (project scaffold + SQL migrations)
+Plan: 3 of 3 in current phase
+Status: Phase Complete
+Last activity: 2026-02-21 -- Completed 01-03-PLAN.md (configuration + storage infrastructure)
 
-Progress: [█░░░░░░░░░] 11%
+Progress: [███░░░░░░░] 33%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 1
+- Total plans completed: 3
 - Average duration: 3min
-- Total execution time: 0.05 hours
+- Total execution time: 0.15 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 1 - Schema and Domain Foundation | 1/3 | 3min | 3min |
+| 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 
 **Recent Trend:**
-- Last 5 plans: 01-01 (3min)
-- Trend: --
+- Last 5 plans: 01-01 (3min), 01-02 (3min), 01-03 (4min)
+- Trend: Stable
 
 *Updated after each plan completion*
 
@@ -48,6 +48,11 @@ Recent decisions affecting current work:
 - [01-01]: timestamptz for all timestamp columns; ULIDs as TEXT; 16 hash partitions for jobs/runs
 - [01-01]: No tenant_id on leases; retry_config as JSONB in schedule_definitions
 - [01-01]: Partition count resolved to 16 (powers-of-2 default, tunable at deploy time)
+- [01-03]: Smart env callback for koanf maps TICK_DB_MAX_CONNS to db.max_conns (known pitfall avoided)
+- [01-03]: Lease pool falls back to general DB URL if LeasePoolURL is empty
+- [01-03]: Migration runner uses separate sql.Open("pgx") connection, not runtime pgxpool (goose requirement)
+- [Phase 01-02]: Soft-delete restore: ScheduleState allows deleted -> active transition per CONTEXT.md
+- [Phase 01-02]: No FSM for ScheduleDefinition, DeadLetter, AuditLog (immutable/terminal entities)
 
 ### Pending Todos
 
@@ -62,5 +67,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-21
-Stopped at: Completed 01-01-PLAN.md (project scaffold + SQL migrations)
-Resume file: .planning/phases/01-schema-and-domain-foundation/01-01-SUMMARY.md
+Stopped at: Completed 01-03-PLAN.md (configuration + storage infrastructure) -- Phase 1 complete
+Resume file: .planning/phases/01-schema-and-domain-foundation/01-03-SUMMARY.md
