@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Plans**: 3 plans
 
 Plans:
-- [ ] 01-01-PLAN.md — Project scaffold + SQL migrations (Go module, dependencies, 10 migration files)
+- [x] 01-01-PLAN.md — Project scaffold + SQL migrations (Go module, dependencies, 10 migration files)
 - [ ] 01-02-PLAN.md — Domain types + state machines via TDD (all entity structs, FSM transitions, tests)
 - [ ] 01-03-PLAN.md — Configuration + storage infrastructure (TOML/env config, dual connection pools, migration runner)
 
@@ -174,7 +174,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Schema and Domain Foundation | 0/? | Not started | - |
+| 1. Schema and Domain Foundation | 1/3 | In Progress | - |
 | 2. Partition Lease Infrastructure | 0/? | Not started | - |
 | 3. Schedule Management API | 0/? | Not started | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |
