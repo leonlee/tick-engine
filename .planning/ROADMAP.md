@@ -34,11 +34,12 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. Database migrations run forward and backward cleanly against a real PostgreSQL instance via goose
   4. Connection pool initializes with separate pools for lease renewals vs. general queries
   5. Application configuration loads from environment/file with defaults for all required settings
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 01-01: TBD
-- [ ] 01-02: TBD
+- [ ] 01-01-PLAN.md — Project scaffold + SQL migrations (Go module, dependencies, 10 migration files)
+- [ ] 01-02-PLAN.md — Domain types + state machines via TDD (all entity structs, FSM transitions, tests)
+- [ ] 01-03-PLAN.md — Configuration + storage infrastructure (TOML/env config, dual connection pools, migration runner)
 
 ### Phase 2: Partition Lease Infrastructure
 **Goal**: Scheduler nodes can acquire, hold, and release partition leases with fencing tokens that prevent split-brain corruption
