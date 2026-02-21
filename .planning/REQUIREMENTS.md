@@ -26,7 +26,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [ ] **EXEC-05**: Scheduler pushes best-effort hints via WebSocket; executors claim jobs from DB authoritatively
 - [ ] **EXEC-06**: Every job carries a framework-generated idempotency key for exactly-once effects
 - [ ] **EXEC-07**: Jobs exhausting all retries move to a dead-letter queue for inspection and replay
-- [ ] **EXEC-08**: Work is partitioned by hash(tenant_id, key); partitions owned via lease; adding nodes rebalances
+- [x] **EXEC-08**: Work is partitioned by hash(tenant_id, key); partitions owned via lease; adding nodes rebalances
 
 ### Dependencies
 
@@ -51,7 +51,7 @@ Requirements for initial release. Each maps to roadmap phases.
 ### Failure Handling
 
 - [ ] **FAIL-01**: Failed jobs automatically retry per their configured retry policy
-- [ ] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
+- [x] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
 - [ ] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
 - [ ] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
 - [ ] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
@@ -114,7 +114,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-05 | Phase 7 | Pending |
 | EXEC-06 | Phase 4 | Pending |
 | EXEC-07 | Phase 5 | Pending |
-| EXEC-08 | Phase 2 | Pending |
+| EXEC-08 | Phase 2 | Complete |
 | DEPS-01 | Phase 8 | Pending |
 | DEPS-02 | Phase 3 | Pending |
 | TENT-01 | Phase 3 | Pending |
@@ -127,7 +127,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-04 | Phase 3 | Pending |
 | OBSV-05 | Phase 9 | Pending |
 | FAIL-01 | Phase 5 | Pending |
-| FAIL-02 | Phase 2 | Pending |
+| FAIL-02 | Phase 2 | Complete |
 | FAIL-03 | Phase 5 | Pending |
 | FAIL-04 | Phase 2 | Pending |
 | FAIL-05 | Phase 5 | Pending |
