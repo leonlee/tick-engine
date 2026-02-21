@@ -177,7 +177,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
-| 2. Partition Lease Infrastructure | 0/? | Not started | - |
+| 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
 | 3. Schedule Management API | 0/? | Not started | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |
 | 5. Job Execution | 0/? | Not started | - |
