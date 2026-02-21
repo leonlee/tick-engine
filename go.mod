@@ -12,6 +12,7 @@ require (
 	github.com/knadh/koanf/v2 v2.3.2
 	github.com/oklog/ulid/v2 v2.1.1
 	github.com/pressly/goose/v3 v3.26.0
+	github.com/serialx/hashring v0.0.0-20200727003509-22c0c7ab6b1b
 )
 
 require (
