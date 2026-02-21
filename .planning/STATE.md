@@ -10,28 +10,28 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 2 of 9 (Partition Lease Infrastructure)
-Plan: 3 of 4 in current phase
-Status: In Progress
-Last activity: 2026-02-21 -- Completed 02-02-PLAN.md (lease store and fenced execution)
+Plan: 4 of 4 in current phase (COMPLETE)
+Status: Phase Complete
+Last activity: 2026-02-21 -- Completed 02-04-PLAN.md (lease manager, debug endpoint, bootstrap wiring)
 
-Progress: [██████░░░░] 60%
+Progress: [███████░░░] 70%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 6
+- Total plans completed: 7
 - Average duration: 4min
-- Total execution time: 0.40 hours
+- Total execution time: 0.48 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
-| 2 - Partition Lease Infrastructure | 3/4 | 15min | 5min |
+| 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
 
 **Recent Trend:**
-- Last 5 plans: 01-03 (4min), 02-01 (3min), 02-03 (6min), 02-02 (6min)
+- Last 5 plans: 02-01 (3min), 02-03 (6min), 02-02 (6min), 02-04 (5min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -65,6 +65,10 @@ Recent decisions affecting current work:
 - [02-02]: Convention-based FencedExec: caller writes WHERE fencing_token, helper checks RowsAffected
 - [02-02]: All lease time operations use PostgreSQL NOW(), never Go time.Now()
 - [02-02]: Release sets expires_at to NOW() - 1s for immediate re-acquisition
+- [02-04]: Interface-based testing (LeaseManager, PartitionRing, MemberCounter) for fast unit tests without DB/Raft
+- [02-04]: Passive rebalancing: stop tracking non-target partitions, no Release call, natural TTL expiry
+- [02-04]: Bootstrap creates Ring before Node so ring exists when first FSM onChange fires
+- [02-04]: ownedLease struct stores FencingToken + ExpiresAt for debug endpoint TTL display
 
 ### Pending Todos
 
@@ -79,5 +83,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-21
-Stopped at: Completed 02-02-PLAN.md (lease store and fenced execution)
-Resume file: .planning/phases/02-partition-lease-infrastructure/02-02-SUMMARY.md
+Stopped at: Completed 02-04-PLAN.md (lease manager, debug endpoint, bootstrap wiring) -- Phase 2 complete
+Resume file: .planning/phases/02-partition-lease-infrastructure/02-04-SUMMARY.md

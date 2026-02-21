@@ -13,7 +13,7 @@ Tick Engine goes from empty repository to a production-ready distributed schedul
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Schema and Domain Foundation** - Database schema, Go domain types, configuration, and connection pooling
-- [ ] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
+- [x] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
 - [ ] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging
 - [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
 - [ ] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue
@@ -56,7 +56,7 @@ Plans:
 - [x] 02-01-PLAN.md — Schema migration (partition_id columns) + config updates + FNV-1a partition hasher
 - [x] 02-02-PLAN.md — Lease store + FencedExec helper via TDD (acquire, renew, release, fencing)
 - [x] 02-03-PLAN.md — Raft cluster membership + consistent hashing ring for partition assignment
-- [ ] 02-04-PLAN.md — Lease lifecycle manager (renewal loop, rebalancing, shutdown) + debug endpoint
+- [x] 02-04-PLAN.md — Lease lifecycle manager (renewal loop, rebalancing, shutdown) + debug endpoint
 
 ### Phase 3: Schedule Management API
 **Goal**: Users can create, manage, and inspect schedules through a REST API with full tenant isolation, quotas, and audit trail
