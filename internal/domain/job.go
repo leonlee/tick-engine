@@ -1,0 +1,60 @@
+package domain
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+)
+
+// Job states.
+const (
+	JobStateQueued       State = "queued"
+	JobStateRunning      State = "running"
+	JobStatePaused       State = "paused"
+	JobStateCancelled    State = "cancelled"
+	JobStateTimedOut     State = "timed_out"
+	JobStateSucceeded    State = "succeeded"
+	JobStateFailed       State = "failed"
+	JobStateDeadLettered State = "dead_lettered"
+)
+
+// JobTransitions defines valid state transitions for jobs.
+// Terminal: succeeded, cancelled, timed_out, dead_lettered.
+var JobTransitions = map[State][]State{
+	JobStateQueued:  {JobStateRunning, JobStateCancelled, JobStatePaused},
+	JobStateRunning: {JobStateSucceeded, JobStateFailed, JobStateTimedOut, JobStateCancelled},
+	JobStatePaused:  {JobStateQueued, JobStateCancelled},
+	JobStateFailed:  {JobStateQueued, JobStateDeadLettered}, // queued = retry
+}
+
+// Job represents a unit of work created from an occurrence.
+type Job struct {
+	ID             ulid.ULID
+	TenantID       ulid.ULID
+	ScheduleID     ulid.ULID
+	OccurrenceID   ulid.ULID
+	ScheduledTime  time.Time
+	Priority       int
+	PartitionKey   string
+	State          State
+	Payload        json.RawMessage
+	TimeoutMs      int64
+	IdempotencyKey string
+	Version        int64
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// TransitionTo attempts to transition the job to the given state.
+// Returns nil on success, *ErrInvalidTransition on failure.
+// On success, increments Version and updates UpdatedAt.
+func (j *Job) TransitionTo(to State) error {
+	if err := ValidateTransition("job", JobTransitions, j.State, to); err != nil {
+		return err
+	}
+	j.State = to
+	j.Version++
+	j.UpdatedAt = time.Now().UTC()
+	return nil
+}
