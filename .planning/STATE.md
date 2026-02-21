@@ -10,28 +10,28 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 2 of 9 (Partition Lease Infrastructure)
-Plan: 1 of 4 in current phase
+Plan: 3 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-21 -- Completed 02-01-PLAN.md (partition schema, config, and hasher)
+Last activity: 2026-02-21 -- Completed 02-02-PLAN.md (lease store and fenced execution)
 
-Progress: [████░░░░░░] 40%
+Progress: [██████░░░░] 60%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 4
-- Average duration: 3min
-- Total execution time: 0.20 hours
+- Total plans completed: 6
+- Average duration: 4min
+- Total execution time: 0.40 hours
 
 **By Phase:**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
-| 2 - Partition Lease Infrastructure | 1/4 | 3min | 3min |
+| 2 - Partition Lease Infrastructure | 3/4 | 15min | 5min |
 
 **Recent Trend:**
-- Last 5 plans: 01-01 (3min), 01-02 (3min), 01-03 (4min), 02-01 (3min)
+- Last 5 plans: 01-03 (4min), 02-01 (3min), 02-03 (6min), 02-02 (6min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -58,6 +58,13 @@ Recent decisions affecting current work:
 - [02-01]: RenewInterval default changed from 10s to 5s per CONTEXT.md locked decision
 - [02-01]: ClusterConfig with 3s startup delay (within 2-5s range)
 - [02-01]: AppPartitionCount on DBConfig rather than separate PartitionConfig struct
+- [02-03]: Bootstrap node self-registers in FSM via Join (Raft bootstrap adds to config but not FSM)
+- [02-03]: In-memory Raft with 50ms heartbeat/election for fast tests; BoltDB/TCP for production
+- [02-03]: Ring rebuilt atomically via hashring.New swap under write lock (not incremental)
+- [02-03]: Raft FSM onChange callback synchronously notifies downstream systems after membership mutation
+- [02-02]: Convention-based FencedExec: caller writes WHERE fencing_token, helper checks RowsAffected
+- [02-02]: All lease time operations use PostgreSQL NOW(), never Go time.Now()
+- [02-02]: Release sets expires_at to NOW() - 1s for immediate re-acquisition
 
 ### Pending Todos
 
@@ -72,5 +79,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-21
-Stopped at: Completed 02-01-PLAN.md (partition schema, config, and hasher)
-Resume file: .planning/phases/02-partition-lease-infrastructure/02-01-SUMMARY.md
+Stopped at: Completed 02-03-PLAN.md (Raft cluster membership and consistent hashing ring)
+Resume file: .planning/phases/02-partition-lease-infrastructure/02-03-SUMMARY.md
