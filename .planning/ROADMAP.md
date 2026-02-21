@@ -50,11 +50,13 @@ Plans:
   2. Lease renewal keeps ownership alive; if a node stops renewing, its leases expire and other nodes can acquire them
   3. Every state-mutating database write validates the fencing token; writes with stale tokens fail and the node stops processing that partition
   4. Adding or removing scheduler nodes triggers partition rebalancing that redistributes ownership without data loss
-**Plans**: TBD
+**Plans**: 4 plans
 
 Plans:
-- [ ] 02-01: TBD
-- [ ] 02-02: TBD
+- [ ] 02-01-PLAN.md — Schema migration (partition_id columns) + config updates + FNV-1a partition hasher
+- [ ] 02-02-PLAN.md — Lease store + FencedExec helper via TDD (acquire, renew, release, fencing)
+- [ ] 02-03-PLAN.md — Raft cluster membership + consistent hashing ring for partition assignment
+- [ ] 02-04-PLAN.md — Lease lifecycle manager (renewal loop, rebalancing, shutdown) + debug endpoint
 
 ### Phase 3: Schedule Management API
 **Goal**: Users can create, manage, and inspect schedules through a REST API with full tenant isolation, quotas, and audit trail
