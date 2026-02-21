@@ -67,5 +67,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-21
-Stopped at: Completed 01-03-PLAN.md (configuration + storage infrastructure) -- Phase 1 complete
-Resume file: .planning/phases/01-schema-and-domain-foundation/01-03-SUMMARY.md
+Stopped at: Completed 01-02-PLAN.md (domain types and state machines with TDD)
+Resume file: .planning/phases/01-schema-and-domain-foundation/01-02-SUMMARY.md
