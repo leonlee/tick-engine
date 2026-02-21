@@ -69,7 +69,7 @@ Deferred to future release. Tracked but not in current roadmap.
 
 ### Observability
 
-- **OBSV-06**: End-to-end distributed trace chain (schedule → occurrence → job → run) via OpenTelemetry
+- **OBSV-06**: End-to-end distributed trace chain (schedule -> occurrence -> job -> run) via OpenTelemetry
 
 ### Failure Handling
 
@@ -100,44 +100,44 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SCHED-01 | — | Pending |
-| SCHED-02 | — | Pending |
-| SCHED-03 | — | Pending |
-| SCHED-04 | — | Pending |
-| SCHED-05 | — | Pending |
-| SCHED-06 | — | Pending |
-| SCHED-07 | — | Pending |
-| EXEC-01 | — | Pending |
-| EXEC-02 | — | Pending |
-| EXEC-03 | — | Pending |
-| EXEC-04 | — | Pending |
-| EXEC-05 | — | Pending |
-| EXEC-06 | — | Pending |
-| EXEC-07 | — | Pending |
-| EXEC-08 | — | Pending |
-| DEPS-01 | — | Pending |
-| DEPS-02 | — | Pending |
-| TENT-01 | — | Pending |
-| TENT-02 | — | Pending |
-| TENT-03 | — | Pending |
-| TENT-04 | — | Pending |
-| OBSV-01 | — | Pending |
-| OBSV-02 | — | Pending |
-| OBSV-03 | — | Pending |
-| OBSV-04 | — | Pending |
-| OBSV-05 | — | Pending |
-| FAIL-01 | — | Pending |
-| FAIL-02 | — | Pending |
-| FAIL-03 | — | Pending |
-| FAIL-04 | — | Pending |
-| FAIL-05 | — | Pending |
-| FAIL-06 | — | Pending |
+| SCHED-01 | Phase 3 | Pending |
+| SCHED-02 | Phase 3 | Pending |
+| SCHED-03 | Phase 3 | Pending |
+| SCHED-04 | Phase 4 | Pending |
+| SCHED-05 | Phase 3 | Pending |
+| SCHED-06 | Phase 4 | Pending |
+| SCHED-07 | Phase 3 | Pending |
+| EXEC-01 | Phase 5 | Pending |
+| EXEC-02 | Phase 5 | Pending |
+| EXEC-03 | Phase 5 | Pending |
+| EXEC-04 | Phase 5 | Pending |
+| EXEC-05 | Phase 7 | Pending |
+| EXEC-06 | Phase 4 | Pending |
+| EXEC-07 | Phase 5 | Pending |
+| EXEC-08 | Phase 2 | Pending |
+| DEPS-01 | Phase 8 | Pending |
+| DEPS-02 | Phase 3 | Pending |
+| TENT-01 | Phase 3 | Pending |
+| TENT-02 | Phase 3 | Pending |
+| TENT-03 | Phase 7 | Pending |
+| TENT-04 | Phase 7 | Pending |
+| OBSV-01 | Phase 9 | Pending |
+| OBSV-02 | Phase 9 | Pending |
+| OBSV-03 | Phase 9 | Pending |
+| OBSV-04 | Phase 3 | Pending |
+| OBSV-05 | Phase 9 | Pending |
+| FAIL-01 | Phase 5 | Pending |
+| FAIL-02 | Phase 2 | Pending |
+| FAIL-03 | Phase 5 | Pending |
+| FAIL-04 | Phase 2 | Pending |
+| FAIL-05 | Phase 5 | Pending |
+| FAIL-06 | Phase 6 | Pending |
 
 **Coverage:**
 - v1 requirements: 32 total
-- Mapped to phases: 0
-- Unmapped: 32
+- Mapped to phases: 32
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-02-21*
-*Last updated: 2026-02-21 after initial definition*
+*Last updated: 2026-02-21 after roadmap creation*
