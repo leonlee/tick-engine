@@ -9,10 +9,11 @@ min_conns = 5
 lease_max_conns = 5
 lease_min_conns = 2
 partition_count = 16
+app_partition_count = 256
 
 [lease]
 ttl = "30s"
-renew_interval = "10s"
+renew_interval = "5s"
 stale_threshold = "60s"
 
 [log]
@@ -26,3 +27,10 @@ tick_size = "1s"
 batch_size = 100
 max_inflight = 1000
 misfire_grace_ms = 60000
+
+[cluster]
+# node_id = ""         # Auto-generated if empty. Required for multi-node.
+# bind_addr = "127.0.0.1:7946"
+# data_dir = "./data/raft"
+# join_addr = ""       # Empty = bootstrap new cluster.
+# startup_delay = "3s"

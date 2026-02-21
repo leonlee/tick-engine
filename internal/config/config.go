@@ -22,17 +22,19 @@ type Config struct {
 	Lease     LeaseConfig     `koanf:"lease"`
 	Log       LogConfig       `koanf:"log"`
 	Scheduler SchedulerConfig `koanf:"scheduler"`
+	Cluster   ClusterConfig   `koanf:"cluster"`
 }
 
 // DBConfig holds database connection and pool settings.
 type DBConfig struct {
-	URL            string `koanf:"url"`             // Required. PostgreSQL connection string for general pool.
-	MaxConns       int32  `koanf:"max_conns"`       // Default: 25
-	MinConns       int32  `koanf:"min_conns"`       // Default: 5
-	LeasePoolURL   string `koanf:"lease_pool_url"`  // Optional. Falls back to URL if empty.
-	LeaseMaxConns  int32  `koanf:"lease_max_conns"` // Default: 5
-	LeaseMinConns  int32  `koanf:"lease_min_conns"` // Default: 2
-	PartitionCount int    `koanf:"partition_count"`  // Default: 16
+	URL               string `koanf:"url"`                 // Required. PostgreSQL connection string for general pool.
+	MaxConns          int32  `koanf:"max_conns"`           // Default: 25
+	MinConns          int32  `koanf:"min_conns"`           // Default: 5
+	LeasePoolURL      string `koanf:"lease_pool_url"`      // Optional. Falls back to URL if empty.
+	LeaseMaxConns     int32  `koanf:"lease_max_conns"`     // Default: 5
+	LeaseMinConns     int32  `koanf:"lease_min_conns"`     // Default: 2
+	PartitionCount    int    `koanf:"partition_count"`      // Default: 16 (DB-level hash partitions for query performance)
+	AppPartitionCount int    `koanf:"app_partition_count"`  // Default: 256 (application-level partitions for lease ownership)
 }
 
 // LeaseConfig holds partition lease timing settings.
@@ -56,6 +58,15 @@ type SchedulerConfig struct {
 	BatchSize       int           `koanf:"batch_size"`        // Default: 100
 	MaxInflight     int           `koanf:"max_inflight"`      // Default: 1000
 	MisfireGraceMs  int64         `koanf:"misfire_grace_ms"`  // Default: 60000
+}
+
+// ClusterConfig holds Raft cluster membership and coordination settings.
+type ClusterConfig struct {
+	NodeID       string        `koanf:"node_id"`       // Required for multi-node. Auto-generated if empty.
+	BindAddr     string        `koanf:"bind_addr"`     // Default: "127.0.0.1:7946"
+	DataDir      string        `koanf:"data_dir"`      // Default: "./data/raft"
+	JoinAddr     string        `koanf:"join_addr"`     // Empty = bootstrap new cluster.
+	StartupDelay time.Duration `koanf:"startup_delay"` // Default: 3s (within 2-5s per design)
 }
 
 // DefaultConfigPath is the default config file location.
@@ -111,7 +122,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -137,13 +148,16 @@ func (c *Config) applyDefaults() {
 	if c.DB.PartitionCount == 0 {
 		c.DB.PartitionCount = 16
 	}
+	if c.DB.AppPartitionCount == 0 {
+		c.DB.AppPartitionCount = 256
+	}
 
 	// Lease defaults
 	if c.Lease.TTL == 0 {
 		c.Lease.TTL = 30 * time.Second
 	}
 	if c.Lease.RenewInterval == 0 {
-		c.Lease.RenewInterval = 10 * time.Second
+		c.Lease.RenewInterval = 5 * time.Second
 	}
 	if c.Lease.StaleThreshold == 0 {
 		c.Lease.StaleThreshold = 60 * time.Second
@@ -176,6 +190,17 @@ func (c *Config) applyDefaults() {
 	if c.Scheduler.MisfireGraceMs == 0 {
 		c.Scheduler.MisfireGraceMs = 60000
 	}
+
+	// Cluster defaults
+	if c.Cluster.BindAddr == "" {
+		c.Cluster.BindAddr = "127.0.0.1:7946"
+	}
+	if c.Cluster.DataDir == "" {
+		c.Cluster.DataDir = "./data/raft"
+	}
+	if c.Cluster.StartupDelay == 0 {
+		c.Cluster.StartupDelay = 3 * time.Second
+	}
 }
 
 // Validate checks all configuration invariants and returns a combined error
@@ -192,11 +217,18 @@ func (c *Config) Validate() error {
 	if c.DB.PartitionCount <= 0 || !isPowerOfTwo(c.DB.PartitionCount) {
 		errs = append(errs, fmt.Errorf("db.partition_count must be > 0 and a power of 2, got %d", c.DB.PartitionCount))
 	}
+	if c.DB.AppPartitionCount <= 0 || !isPowerOfTwo(c.DB.AppPartitionCount) {
+		errs = append(errs, fmt.Errorf("db.app_partition_count must be > 0 and a power of 2, got %d", c.DB.AppPartitionCount))
+	}
 	if c.Lease.TTL <= 0 {
 		errs = append(errs, fmt.Errorf("lease.ttl must be > 0, got %s", c.Lease.TTL))
 	}
 	if c.Lease.RenewInterval >= c.Lease.TTL {
 		errs = append(errs, fmt.Errorf("lease.renew_interval (%s) must be < lease.ttl (%s)", c.Lease.RenewInterval, c.Lease.TTL))
+	}
+
+	if c.Cluster.JoinAddr != "" && c.Cluster.BindAddr == "" {
+		errs = append(errs, errors.New("cluster.bind_addr must not be empty when cluster.join_addr is set"))
 	}
 
 	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}

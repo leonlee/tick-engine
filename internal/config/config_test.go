@@ -271,8 +271,8 @@ url = "postgres://localhost/db"
 	if cfg.Lease.TTL != 30*time.Second {
 		t.Errorf("Lease.TTL = %s, want default 30s", cfg.Lease.TTL)
 	}
-	if cfg.Lease.RenewInterval != 10*time.Second {
-		t.Errorf("Lease.RenewInterval = %s, want default 10s", cfg.Lease.RenewInterval)
+	if cfg.Lease.RenewInterval != 5*time.Second {
+		t.Errorf("Lease.RenewInterval = %s, want default 5s", cfg.Lease.RenewInterval)
 	}
 	if cfg.Lease.StaleThreshold != 60*time.Second {
 		t.Errorf("Lease.StaleThreshold = %s, want default 60s", cfg.Lease.StaleThreshold)
@@ -300,6 +300,28 @@ url = "postgres://localhost/db"
 	}
 	if cfg.Scheduler.MisfireGraceMs != 60000 {
 		t.Errorf("Scheduler.MisfireGraceMs = %d, want default 60000", cfg.Scheduler.MisfireGraceMs)
+	}
+
+	// AppPartitionCount defaults
+	if cfg.DB.AppPartitionCount != 256 {
+		t.Errorf("DB.AppPartitionCount = %d, want default 256", cfg.DB.AppPartitionCount)
+	}
+
+	// Cluster defaults
+	if cfg.Cluster.BindAddr != "127.0.0.1:7946" {
+		t.Errorf("Cluster.BindAddr = %q, want default 127.0.0.1:7946", cfg.Cluster.BindAddr)
+	}
+	if cfg.Cluster.DataDir != "./data/raft" {
+		t.Errorf("Cluster.DataDir = %q, want default ./data/raft", cfg.Cluster.DataDir)
+	}
+	if cfg.Cluster.StartupDelay != 3*time.Second {
+		t.Errorf("Cluster.StartupDelay = %s, want default 3s", cfg.Cluster.StartupDelay)
+	}
+	if cfg.Cluster.NodeID != "" {
+		t.Errorf("Cluster.NodeID = %q, want empty (auto-generated at runtime)", cfg.Cluster.NodeID)
+	}
+	if cfg.Cluster.JoinAddr != "" {
+		t.Errorf("Cluster.JoinAddr = %q, want empty (bootstrap new cluster)", cfg.Cluster.JoinAddr)
 	}
 }
 
@@ -397,14 +419,15 @@ func TestValidate_DirectPartitionCountZero(t *testing.T) {
 	// Test Validate directly with zero partition count, bypassing applyDefaults.
 	cfg := Config{
 		DB: DBConfig{
-			URL:            "postgres://localhost/db",
-			MaxConns:       25,
-			MinConns:       5,
-			PartitionCount: 0,
+			URL:               "postgres://localhost/db",
+			MaxConns:          25,
+			MinConns:          5,
+			PartitionCount:    0,
+			AppPartitionCount: 256,
 		},
 		Lease: LeaseConfig{
 			TTL:           30 * time.Second,
-			RenewInterval: 10 * time.Second,
+			RenewInterval: 5 * time.Second,
 		},
 		Log: LogConfig{Level: "info"},
 	}
@@ -415,6 +438,128 @@ func TestValidate_DirectPartitionCountZero(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "partition_count must be > 0 and a power of 2") {
 		t.Errorf("error = %q, want partition_count error", err.Error())
+	}
+}
+
+func TestLoad_AppPartitionCountValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{
+			name: "non_power_of_2",
+			toml: `
+[db]
+url = "postgres://localhost/db"
+app_partition_count = 100
+`,
+			wantErr: "app_partition_count must be > 0 and a power of 2",
+		},
+		{
+			name: "zero",
+			toml: `
+[db]
+url = "postgres://localhost/db"
+app_partition_count = 0
+`,
+			// Zero triggers default (256), so no error expected.
+			wantErr: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTempTOML(t, tt.toml)
+			_, err := Load(path)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want to contain %q", err.Error(), tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoad_ClusterConfigDefaults(t *testing.T) {
+	tomlContent := `
+[db]
+url = "postgres://localhost/db"
+`
+	path := writeTempTOML(t, tomlContent)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Cluster.BindAddr != "127.0.0.1:7946" {
+		t.Errorf("Cluster.BindAddr = %q, want 127.0.0.1:7946", cfg.Cluster.BindAddr)
+	}
+	if cfg.Cluster.DataDir != "./data/raft" {
+		t.Errorf("Cluster.DataDir = %q, want ./data/raft", cfg.Cluster.DataDir)
+	}
+	if cfg.Cluster.StartupDelay != 3*time.Second {
+		t.Errorf("Cluster.StartupDelay = %s, want 3s", cfg.Cluster.StartupDelay)
+	}
+}
+
+func TestLoad_ClusterJoinAddrRequiresBindAddr(t *testing.T) {
+	// Directly test via Validate since koanf will populate defaults.
+	cfg := Config{
+		DB: DBConfig{
+			URL:               "postgres://localhost/db",
+			MaxConns:          25,
+			MinConns:          5,
+			PartitionCount:    16,
+			AppPartitionCount: 256,
+		},
+		Lease: LeaseConfig{
+			TTL:           30 * time.Second,
+			RenewInterval: 5 * time.Second,
+		},
+		Log: LogConfig{Level: "info"},
+		Cluster: ClusterConfig{
+			JoinAddr: "10.0.0.1:7946",
+			BindAddr: "", // Empty bind_addr with non-empty join_addr should fail.
+		},
+	}
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error for empty bind_addr with join_addr set, got nil")
+	}
+	if !strings.Contains(err.Error(), "cluster.bind_addr must not be empty") {
+		t.Errorf("error = %q, want cluster.bind_addr error", err.Error())
+	}
+}
+
+func TestEnvCallback_Cluster(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"TICK_CLUSTER_BIND_ADDR", "cluster.bind_addr"},
+		{"TICK_CLUSTER_DATA_DIR", "cluster.data_dir"},
+		{"TICK_CLUSTER_NODE_ID", "cluster.node_id"},
+		{"TICK_CLUSTER_JOIN_ADDR", "cluster.join_addr"},
+		{"TICK_CLUSTER_STARTUP_DELAY", "cluster.startup_delay"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := envCallback(tt.input)
+			if got != tt.want {
+				t.Errorf("envCallback(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
 	}
 }
 
