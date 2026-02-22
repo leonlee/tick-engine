@@ -14,7 +14,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Schema and Domain Foundation** - Database schema, Go domain types, configuration, and connection pooling
 - [x] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
-- [ ] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging
+- [x] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging (completed 2026-02-22)
 - [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
 - [ ] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
@@ -180,7 +180,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 |-------|----------------|--------|-----------|
 | 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
 | 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
-| 3. Schedule Management API | 0/? | Not started | - |
+| 3. Schedule Management API | 0/? | Complete    | 2026-02-22 |
 | 4. Occurrence Materialization | 0/? | Not started | - |
 | 5. Job Execution | 0/? | Not started | - |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |
