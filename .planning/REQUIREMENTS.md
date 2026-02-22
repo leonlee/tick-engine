@@ -31,7 +31,7 @@ Requirements for initial release. Each maps to roadmap phases.
 ### Dependencies
 
 - [ ] **DEPS-01**: User can define DAG dependencies between jobs (Job A before Job B)
-- [ ] **DEPS-02**: System validates DAG at definition time and rejects cycles
+- [x] **DEPS-02**: System validates DAG at definition time and rejects cycles
 
 ### Multi-Tenancy
 
@@ -116,7 +116,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-07 | Phase 5 | Pending |
 | EXEC-08 | Phase 2 | Complete |
 | DEPS-01 | Phase 8 | Pending |
-| DEPS-02 | Phase 3 | Pending |
+| DEPS-02 | Phase 3 | Complete |
 | TENT-01 | Phase 3 | Complete |
 | TENT-02 | Phase 3 | Complete |
 | TENT-03 | Phase 7 | Pending |
