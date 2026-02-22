@@ -15,6 +15,7 @@ func TestScheduleStateTransitionTo_ValidTransitions(t *testing.T) {
 		{"active to paused", ScheduleStateActive, ScheduleStatePaused},
 		{"active to disabled", ScheduleStateActive, ScheduleStateDisabled},
 		{"active to deleted", ScheduleStateActive, ScheduleStateDeleted},
+		{"active to archived", ScheduleStateActive, ScheduleStateArchived},
 		{"paused to active", ScheduleStatePaused, ScheduleStateActive},
 		{"paused to disabled", ScheduleStatePaused, ScheduleStateDisabled},
 		{"paused to deleted", ScheduleStatePaused, ScheduleStateDeleted},
@@ -58,6 +59,11 @@ func TestScheduleStateTransitionTo_InvalidTransitions(t *testing.T) {
 		{"deleted to paused", ScheduleStateDeleted, ScheduleStatePaused},
 		{"deleted to disabled", ScheduleStateDeleted, ScheduleStateDisabled},
 		{"deleted to deleted", ScheduleStateDeleted, ScheduleStateDeleted},
+		{"archived to active", ScheduleStateArchived, ScheduleStateActive},
+		{"archived to paused", ScheduleStateArchived, ScheduleStatePaused},
+		{"archived to disabled", ScheduleStateArchived, ScheduleStateDisabled},
+		{"archived to deleted", ScheduleStateArchived, ScheduleStateDeleted},
+		{"archived to archived", ScheduleStateArchived, ScheduleStateArchived},
 	}
 
 	for _, tt := range tests {
@@ -136,5 +142,61 @@ func TestScheduleStateTransitionTo_DeletedCanRestoreToActive(t *testing.T) {
 
 	if ss.State != ScheduleStateActive {
 		t.Errorf("expected state active, got %s", ss.State)
+	}
+}
+
+func TestScheduleStateTransitionTo_ActiveToArchived(t *testing.T) {
+	// One-time schedules can transition to archived after firing
+	ss := &ScheduleState{
+		ScheduleID: NewID(),
+		TenantID:   NewID(),
+		State:      ScheduleStateActive,
+		Version:    1,
+		CreatedAt:  time.Now().UTC(),
+		UpdatedAt:  time.Now().UTC(),
+	}
+
+	err := ss.TransitionTo(ScheduleStateArchived)
+	if err != nil {
+		t.Errorf("active -> archived should be valid for one-time schedules, got error: %v", err)
+	}
+
+	if ss.State != ScheduleStateArchived {
+		t.Errorf("expected state archived, got %s", ss.State)
+	}
+	if ss.Version != 2 {
+		t.Errorf("expected version 2, got %d", ss.Version)
+	}
+}
+
+func TestScheduleStateTransitionTo_ArchivedIsTerminal(t *testing.T) {
+	// Archived is a terminal state -- no outbound transitions allowed
+	allStates := []State{
+		ScheduleStateActive,
+		ScheduleStatePaused,
+		ScheduleStateDisabled,
+		ScheduleStateDeleted,
+		ScheduleStateArchived,
+	}
+
+	for _, target := range allStates {
+		t.Run("archived to "+string(target), func(t *testing.T) {
+			ss := &ScheduleState{
+				ScheduleID: NewID(),
+				TenantID:   NewID(),
+				State:      ScheduleStateArchived,
+				Version:    1,
+			}
+
+			err := ss.TransitionTo(target)
+			if err == nil {
+				t.Errorf("archived -> %s should be invalid (archived is terminal)", target)
+			}
+
+			var invalidErr *ErrInvalidTransition
+			if !errors.As(err, &invalidErr) {
+				t.Fatalf("expected *ErrInvalidTransition, got %T", err)
+			}
+		})
 	}
 }

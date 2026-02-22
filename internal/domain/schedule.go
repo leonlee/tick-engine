@@ -29,6 +29,8 @@ type ScheduleDefinition struct {
 	TimeoutMs         int64
 	RetryConfig       json.RawMessage
 	Metadata          json.RawMessage
+	DependsOn         []ulid.ULID       // DAG dependency schedule IDs (stored as JSONB array in DB)
+	Labels            map[string]string  // Arbitrary user metadata key-value pairs
 	DeletedAt         *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

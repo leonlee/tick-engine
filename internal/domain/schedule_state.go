@@ -12,15 +12,17 @@ const (
 	ScheduleStatePaused   State = "paused"
 	ScheduleStateDisabled State = "disabled"
 	ScheduleStateDeleted  State = "deleted"
+	ScheduleStateArchived State = "archived"
 )
 
 // ScheduleStateTransitions defines valid state transitions for schedule states.
 // Note: deleted -> active is valid because soft delete is reversible per CONTEXT.md.
 var ScheduleStateTransitions = map[State][]State{
-	ScheduleStateActive:   {ScheduleStatePaused, ScheduleStateDisabled, ScheduleStateDeleted},
+	ScheduleStateActive:   {ScheduleStatePaused, ScheduleStateDisabled, ScheduleStateDeleted, ScheduleStateArchived},
 	ScheduleStatePaused:   {ScheduleStateActive, ScheduleStateDisabled, ScheduleStateDeleted},
 	ScheduleStateDisabled: {ScheduleStateDeleted},
 	ScheduleStateDeleted:  {ScheduleStateActive},
+	ScheduleStateArchived: {},
 }
 
 // ScheduleState tracks the mutable runtime state of a schedule.

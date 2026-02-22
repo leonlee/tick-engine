@@ -19,5 +19,9 @@ type AuditLog struct {
 	NewState   *string
 	Actor      string
 	Metadata   json.RawMessage
+	SourceIP   string          // Source IP of the request
+	RequestID  string          // X-Request-ID value
+	OldValue   json.RawMessage // Full entity state before mutation (JSONB)
+	NewValue   json.RawMessage // Full entity state after mutation (JSONB)
 	CreatedAt  time.Time
 }
