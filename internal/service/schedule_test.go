@@ -185,7 +185,7 @@ func TestScheduleService_CreateCronSchedule_Success(t *testing.T) {
 	quotaRepo := &mockQuotaRepo{count: 5} // 5 existing schedules, well under 1000 limit
 	auditRepo := &mockAuditRepo{}
 	idempotencyRepo := &mockIdempotencyRepo{}
-	quotaService := NewQuotaService(quotaRepo)
+	quotaService := NewQuotaService(nil, quotaRepo)
 
 	svc := &ScheduleService{
 		scheduleRepo:    scheduleRepo,
@@ -266,7 +266,7 @@ func TestScheduleService_CreateCronSchedule_InvalidCronExpr(t *testing.T) {
 
 func TestScheduleService_QuotaExceeded(t *testing.T) {
 	quotaRepo := &mockQuotaRepo{count: 1000} // At limit
-	quotaService := NewQuotaService(quotaRepo)
+	quotaService := NewQuotaService(nil, quotaRepo)
 
 	ctx := context.Background()
 	tx := &mockTx{}
@@ -295,7 +295,7 @@ func TestScheduleService_QuotaExceeded(t *testing.T) {
 
 func TestScheduleService_QuotaUnderLimit(t *testing.T) {
 	quotaRepo := &mockQuotaRepo{count: 999} // One under limit
-	quotaService := NewQuotaService(quotaRepo)
+	quotaService := NewQuotaService(nil, quotaRepo)
 
 	ctx := context.Background()
 	tx := &mockTx{}
@@ -572,7 +572,7 @@ func TestAuditService_ListAuditEntries(t *testing.T) {
 
 func TestQuotaService_GetQuotaInfo(t *testing.T) {
 	quotaRepo := &mockQuotaRepo{count: 42}
-	svc := NewQuotaService(quotaRepo)
+	svc := NewQuotaService(nil, quotaRepo)
 
 	ctx := context.Background()
 	tx := &mockTx{}

@@ -845,6 +845,219 @@ func computeNextCronFireTimes(sched cron.Schedule, loc *time.Location, count int
 	return times
 }
 
+// BatchCreateItem represents a single schedule to create in a batch operation.
+type BatchCreateItem struct {
+	Type          string
+	CronExpr      string
+	IntervalMs    int64
+	StartAtRaw    string // RFC 3339 string; parsed to time.Time
+	Timezone      string
+	HandlerRef    string
+	MisfirePolicy string
+	Payload       json.RawMessage
+	Labels        map[string]string
+	DependsOn     []string
+}
+
+// BatchCreate creates multiple schedules in a single all-or-nothing transaction.
+// All items are validated before any database operations begin.
+func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, items []BatchCreateItem, quotaConfig domain.TenantQuotaConfig, actor, sourceIP, requestID string) ([]*ScheduleResponse, error) {
+	// 1. Validate all items upfront (before starting transaction).
+	for i, item := range items {
+		switch item.Type {
+		case "cron":
+			if _, err := s.cronParser.Parse(item.CronExpr); err != nil {
+				return nil, &ValidationError{Field: fmt.Sprintf("items[%d].cron_expr", i), Message: err.Error()}
+			}
+		case "interval":
+			if item.IntervalMs < 1000 {
+				return nil, &ValidationError{Field: fmt.Sprintf("items[%d].interval_ms", i), Message: "must be at least 1000 (1 second)"}
+			}
+			if item.StartAtRaw == "" {
+				return nil, &ValidationError{Field: fmt.Sprintf("items[%d].start_at", i), Message: "required for interval schedules"}
+			}
+		case "one_time":
+			if item.StartAtRaw == "" {
+				return nil, &ValidationError{Field: fmt.Sprintf("items[%d].start_at", i), Message: "required for one-time schedules"}
+			}
+		default:
+			return nil, &ValidationError{Field: fmt.Sprintf("items[%d].type", i), Message: "must be one of: cron, interval, one_time"}
+		}
+
+		if _, err := time.LoadLocation(item.Timezone); err != nil {
+			return nil, &ValidationError{Field: fmt.Sprintf("items[%d].timezone", i), Message: "invalid IANA timezone"}
+		}
+	}
+
+	// 2. Begin transaction.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	// 3. Check quota for the batch (current + batch size).
+	if err := s.quotaService.CheckBatchQuota(ctx, tx, tenantID, quotaConfig, len(items)); err != nil {
+		return nil, err
+	}
+
+	// 4. Create each schedule within the transaction.
+	results := make([]*ScheduleResponse, 0, len(items))
+	now := time.Now().UTC()
+
+	for i, item := range items {
+		scheduleID := domain.NewID()
+		loc, _ := time.LoadLocation(item.Timezone) // Already validated above.
+
+		dependsOn, err := parseULIDs(item.DependsOn)
+		if err != nil {
+			return nil, &ValidationError{Field: fmt.Sprintf("items[%d].depends_on", i), Message: err.Error()}
+		}
+
+		// Validate DAG if depends_on is set.
+		if len(item.DependsOn) > 0 {
+			graph, err := s.scheduleRepo.GetDependsOnGraph(ctx, tenantID)
+			if err != nil {
+				return nil, fmt.Errorf("load dependency graph: %w", err)
+			}
+			if err := DetectCycle(graph, scheduleID.String(), item.DependsOn); err != nil {
+				return nil, err
+			}
+		}
+
+		var def *domain.ScheduleDefinition
+		var state *domain.ScheduleState
+		var nextFireTimes []time.Time
+
+		switch item.Type {
+		case "cron":
+			sched, _ := s.cronParser.Parse(item.CronExpr) // Already validated.
+			nextFireTimes = computeNextCronFireTimes(sched, loc, 5)
+			cronExpr := item.CronExpr
+			var nextFire *time.Time
+			if len(nextFireTimes) > 0 {
+				nextFire = &nextFireTimes[0]
+			}
+			def = &domain.ScheduleDefinition{
+				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "cron",
+				CronExpr: &cronExpr, Timezone: item.Timezone,
+				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
+				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			state = &domain.ScheduleState{
+				ScheduleID: scheduleID, TenantID: tenantID,
+				State: domain.ScheduleStateActive, NextFireTime: nextFire,
+				Version: 1, CreatedAt: now, UpdatedAt: now,
+			}
+
+		case "interval":
+			startAt, _ := time.Parse(time.RFC3339, item.StartAtRaw) // Already validated non-empty.
+			nextFire := startAt.Add(time.Duration(item.IntervalMs) * time.Millisecond)
+			nextFireTimes = []time.Time{nextFire}
+			def = &domain.ScheduleDefinition{
+				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "interval",
+				IntervalMs: &item.IntervalMs, StartAt: &startAt, Timezone: item.Timezone,
+				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
+				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			state = &domain.ScheduleState{
+				ScheduleID: scheduleID, TenantID: tenantID,
+				State: domain.ScheduleStateActive, NextFireTime: &nextFire,
+				Version: 1, CreatedAt: now, UpdatedAt: now,
+			}
+
+		case "one_time":
+			startAt, _ := time.Parse(time.RFC3339, item.StartAtRaw)
+			nextFireTimes = []time.Time{startAt}
+			def = &domain.ScheduleDefinition{
+				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "one_time",
+				StartAt: &startAt, Timezone: item.Timezone,
+				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
+				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
+				CreatedAt: now, UpdatedAt: now,
+			}
+			state = &domain.ScheduleState{
+				ScheduleID: scheduleID, TenantID: tenantID,
+				State: domain.ScheduleStateActive, NextFireTime: &startAt,
+				Version: 1, CreatedAt: now, UpdatedAt: now,
+			}
+		}
+
+		// Build audit log entry.
+		newValueJSON, _ := json.Marshal(def)
+		newState := string(domain.ScheduleStateActive)
+		audit := &domain.AuditLog{
+			ID: domain.NewID(), TenantID: tenantID,
+			EntityType: "schedule", EntityID: scheduleID.String(),
+			Action: "created", NewState: &newState,
+			Actor: actor, SourceIP: sourceIP, RequestID: requestID,
+			NewValue: newValueJSON, CreatedAt: now,
+		}
+
+		if err := s.scheduleRepo.CreateInTx(ctx, tx, def, state, audit); err != nil {
+			return nil, fmt.Errorf("batch create item %d: %w", i, err)
+		}
+
+		results = append(results, &ScheduleResponse{
+			Definition:    def,
+			State:         state,
+			NextFireTimes: nextFireTimes,
+		})
+	}
+
+	// 5. Commit.
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit batch create: %w", err)
+	}
+
+	return results, nil
+}
+
+// BatchDelete soft-deletes multiple schedules in a single all-or-nothing transaction.
+func (s *ScheduleService) BatchDelete(ctx context.Context, tenantID ulid.ULID, ids []string, actor, sourceIP, requestID string) error {
+	// 1. Parse and validate all IDs upfront.
+	scheduleIDs := make([]ulid.ULID, len(ids))
+	for i, raw := range ids {
+		id, err := ulid.Parse(raw)
+		if err != nil {
+			return &ValidationError{Field: fmt.Sprintf("items[%d].id", i), Message: "invalid ULID"}
+		}
+		scheduleIDs[i] = id
+	}
+
+	// 2. Begin transaction.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	// 3. Delete each schedule within the transaction.
+	now := time.Now().UTC()
+	for i, scheduleID := range scheduleIDs {
+		audit := &domain.AuditLog{
+			ID: domain.NewID(), TenantID: tenantID,
+			EntityType: "schedule", EntityID: scheduleID.String(),
+			Action: "deleted", Actor: actor,
+			SourceIP: sourceIP, RequestID: requestID,
+			CreatedAt: now,
+		}
+
+		if err := s.scheduleRepo.SoftDeleteInTx(ctx, tx, tenantID, scheduleID, audit); err != nil {
+			return fmt.Errorf("batch delete item %d: %w", i, err)
+		}
+	}
+
+	// 4. Commit.
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit batch delete: %w", err)
+	}
+
+	return nil
+}
+
 // parseULIDs converts a slice of string IDs to a slice of ulid.ULID.
 func parseULIDs(strs []string) ([]ulid.ULID, error) {
 	if len(strs) == 0 {
