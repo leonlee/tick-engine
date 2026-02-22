@@ -9,11 +9,11 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Scheduling
 
-- [ ] **SCHED-01**: User can create cron schedules with standard 5/6-field expressions
-- [ ] **SCHED-02**: User can create one-time delayed tasks at a specific future time
-- [ ] **SCHED-03**: User can create fixed-interval schedules (every N seconds/minutes/hours)
+- [x] **SCHED-01**: User can create cron schedules with standard 5/6-field expressions
+- [x] **SCHED-02**: User can create one-time delayed tasks at a specific future time
+- [x] **SCHED-03**: User can create fixed-interval schedules (every N seconds/minutes/hours)
 - [ ] **SCHED-04**: Schedule evaluation respects configured timezone including DST transitions
-- [ ] **SCHED-05**: User can create, read, update, pause, resume, and delete schedules via API
+- [x] **SCHED-05**: User can create, read, update, pause, resume, and delete schedules via API
 - [ ] **SCHED-06**: System applies configurable misfire policies (skip, fire_now, catch_up, next_only, clamp) with grace windows
 - [ ] **SCHED-07**: User can create schedules dynamically at runtime via API
 
@@ -100,11 +100,11 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SCHED-01 | Phase 3 | Pending |
-| SCHED-02 | Phase 3 | Pending |
-| SCHED-03 | Phase 3 | Pending |
+| SCHED-01 | Phase 3 | Complete |
+| SCHED-02 | Phase 3 | Complete |
+| SCHED-03 | Phase 3 | Complete |
 | SCHED-04 | Phase 4 | Pending |
-| SCHED-05 | Phase 3 | Pending |
+| SCHED-05 | Phase 3 | Complete |
 | SCHED-06 | Phase 4 | Pending |
 | SCHED-07 | Phase 3 | Pending |
 | EXEC-01 | Phase 5 | Pending |

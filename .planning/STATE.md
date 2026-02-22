@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 2: Partition Lease Infrastructure
+**Current focus:** Phase 3: Schedule Management API
 
 ## Current Position
 
-Phase: 2 of 9 (Partition Lease Infrastructure)
-Plan: 4 of 4 in current phase (COMPLETE)
-Status: Phase Complete
-Last activity: 2026-02-21 -- Completed 02-04-PLAN.md (lease manager, debug endpoint, bootstrap wiring)
+Phase: 3 of 9 (Schedule Management API)
+Plan: 1 of 5 in current phase
+Status: In Progress
+Last activity: 2026-02-22 -- Completed 03-01-PLAN.md (schema extensions, domain types, dependencies)
 
-Progress: [███████░░░] 70%
+Progress: [████████░░] 80%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 7
+- Total plans completed: 8
 - Average duration: 4min
-- Total execution time: 0.48 hours
+- Total execution time: 0.51 hours
 
 **By Phase:**
 
@@ -29,9 +29,10 @@ Progress: [███████░░░] 70%
 |-------|-------|-------|----------|
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
+| 3 - Schedule Management API | 1/5 | 2min | 2min |
 
 **Recent Trend:**
-- Last 5 plans: 02-01 (3min), 02-03 (6min), 02-02 (6min), 02-04 (5min)
+- Last 5 plans: 02-02 (6min), 02-03 (6min), 02-04 (5min), 03-01 (2min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -69,6 +70,9 @@ Recent decisions affecting current work:
 - [02-04]: Passive rebalancing: stop tracking non-target partitions, no Release call, natural TTL expiry
 - [02-04]: Bootstrap creates Ring before Node so ring exists when first FSM onChange fires
 - [02-04]: ownedLease struct stores FencingToken + ExpiresAt for debug endpoint TTL display
+- [03-01]: JSONB columns depends_on and labels use sensible defaults ([] and {} respectively)
+- [03-01]: ScheduleStateArchived is terminal with no outbound transitions
+- [03-01]: TenantQuotaConfig defaults: 1000 schedules, 100 concurrent jobs, 50 QPS, 10 burst
 
 ### Pending Todos
 
@@ -82,6 +86,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-02-21
-Stopped at: Completed 02-04-PLAN.md (lease manager, debug endpoint, bootstrap wiring) -- Phase 2 complete
-Resume file: .planning/phases/02-partition-lease-infrastructure/02-04-SUMMARY.md
+Last session: 2026-02-22
+Stopped at: Completed 03-01-PLAN.md (schema extensions, domain types, dependencies)
+Resume file: .planning/phases/03-schedule-management-api/03-01-SUMMARY.md
