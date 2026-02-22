@@ -45,7 +45,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [ ] **OBSV-01**: System exposes Prometheus metrics for due lag, queue depth, error rates, and lease churn
 - [ ] **OBSV-02**: All logs include structured fields (tenant_id, schedule_id, job_id, run_id)
 - [ ] **OBSV-03**: User can query job/run history via API with filtering by tenant, schedule, status, time range
-- [ ] **OBSV-04**: Immutable audit log records all schedule changes and manual interventions
+- [x] **OBSV-04**: Immutable audit log records all schedule changes and manual interventions
 - [ ] **OBSV-05**: Metrics track misfire counts by policy type and backpressure events per tenant
 
 ### Failure Handling
@@ -124,7 +124,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-01 | Phase 9 | Pending |
 | OBSV-02 | Phase 9 | Pending |
 | OBSV-03 | Phase 9 | Pending |
-| OBSV-04 | Phase 3 | Pending |
+| OBSV-04 | Phase 3 | Complete |
 | OBSV-05 | Phase 9 | Pending |
 | FAIL-01 | Phase 5 | Pending |
 | FAIL-02 | Phase 2 | Complete |

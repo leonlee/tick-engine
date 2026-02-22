@@ -86,7 +86,7 @@ None yet.
 
 ### Blockers/Concerns
 
-- [Phase 1]: sqlc vs hand-written pgx queries decision needed during storage layer implementation
+- [Phase 1]: ~~sqlc vs hand-written pgx queries decision needed during storage layer implementation~~ RESOLVED: Hand-written pgx queries with interfaces (03-02)
 - [Phase 1]: ~~Partition count initial value~~ RESOLVED: 16 partitions default (01-01)
 - [Phase 2]: ~~Fencing token enforcement pattern~~ RESOLVED: Convention-based FencedExec with RowsAffected check (02-02)
 
