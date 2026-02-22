@@ -15,6 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Schema and Domain Foundation** - Database schema, Go domain types, configuration, and connection pooling
 - [x] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
 - [x] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging (completed 2026-02-22)
+- [ ] **Phase 3.1: Cross-Phase Integration Wiring** - INSERTED — Wire partition_id into schedule creation, implement main.go startup, thread lease pool to LeaseStore
 - [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
 - [ ] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
@@ -76,6 +77,20 @@ Plans:
 - [ ] 03-03-PLAN.md — HTTP transport foundation (chi server, middleware, request/response helpers)
 - [ ] 03-04-PLAN.md — Service layer with DAG cycle detection (TDD) + quota + audit
 - [ ] 03-05-PLAN.md — HTTP handlers + route wiring + batch endpoint
+
+### Phase 3.1: Cross-Phase Integration Wiring
+**Goal**: All cross-phase integration gaps from the v1.0 milestone audit are closed — partition assignment works, the application starts, and lease isolation is correct
+**Depends on**: Phase 3
+**Requirements**: EXEC-08 (partition wiring), FAIL-02 (lease pool isolation)
+**Gap Closure**: Closes INT-01, INT-02, INT-03 from v1.0-MILESTONE-AUDIT.md
+**Success Criteria** (what must be TRUE):
+  1. `service.CreateCronSchedule` (and other schedule creation paths) call `partition.PartitionID(tenantID, key)` and persist the result — schedules are distributed across partitions, not all on partition 0
+  2. `cmd/tick-engine/main.go` wires the full startup sequence: config → pools → migrations → partition bootstrap → lease manager → API dependencies → router → HTTP server
+  3. `api.NewDependencies` (or equivalent wiring) passes the dedicated lease pool from `postgres.Pools.Lease` to `partition.LeaseStore`, not the general pool
+**Plans**: TBD
+
+Plans:
+- [ ] 03.1-01: TBD
 
 ### Phase 4: Occurrence Materialization
 **Goal**: The scheduler loop reliably materializes occurrences from schedule definitions and creates jobs, correctly handling timezones, DST transitions, and misfires
@@ -172,8 +187,9 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9
+Phases execute in numeric order: 1 -> 2 -> 3 -> 3.1 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9
 Note: Phase 3 depends only on Phase 1 (not Phase 2), so Phases 2 and 3 could theoretically overlap.
+Phase 3.1 is an INSERTED gap closure phase that must complete before Phase 4.
 Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 
 | Phase | Plans Complete | Status | Completed |
@@ -181,6 +197,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
 | 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
 | 3. Schedule Management API | 0/? | Complete    | 2026-02-22 |
+| 3.1. Cross-Phase Integration Wiring | 0/? | Not started | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |
 | 5. Job Execution | 0/? | Not started | - |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |

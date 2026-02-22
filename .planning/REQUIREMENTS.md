@@ -114,7 +114,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-05 | Phase 7 | Pending |
 | EXEC-06 | Phase 4 | Pending |
 | EXEC-07 | Phase 5 | Pending |
-| EXEC-08 | Phase 2 | Complete |
+| EXEC-08 | Phase 2 (+3.1 wiring) | Complete |
 | DEPS-01 | Phase 8 | Pending |
 | DEPS-02 | Phase 3 | Complete |
 | TENT-01 | Phase 3 | Complete |
@@ -127,7 +127,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-04 | Phase 3 | Complete |
 | OBSV-05 | Phase 9 | Pending |
 | FAIL-01 | Phase 5 | Pending |
-| FAIL-02 | Phase 2 | Complete |
+| FAIL-02 | Phase 2 (+3.1 wiring) | Complete |
 | FAIL-03 | Phase 5 | Pending |
 | FAIL-04 | Phase 2 | Complete |
 | FAIL-05 | Phase 5 | Pending |
@@ -140,4 +140,4 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 ---
 *Requirements defined: 2026-02-21*
-*Last updated: 2026-02-21 after roadmap creation*
+*Last updated: 2026-02-23 after gap closure phase creation*
