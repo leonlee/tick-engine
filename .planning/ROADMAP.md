@@ -68,12 +68,14 @@ Plans:
   3. Per-tenant quotas (max schedules, max concurrent jobs, QPS) are enforced; requests exceeding quotas are rejected with clear error responses
   4. API rejects schedule definitions containing dependency cycles at creation time
   5. Every schedule change (create, update, delete, pause, resume) is recorded in an immutable audit log queryable by tenant
-**Plans**: TBD
+**Plans**: 5 plans
 
 Plans:
-- [ ] 03-01: TBD
-- [ ] 03-02: TBD
-- [ ] 03-03: TBD
+- [ ] 03-01-PLAN.md — Schema migration + domain model extensions + new Go dependencies
+- [ ] 03-02-PLAN.md — Repository layer (schedule, tenant, audit, quota, idempotency)
+- [ ] 03-03-PLAN.md — HTTP transport foundation (chi server, middleware, request/response helpers)
+- [ ] 03-04-PLAN.md — Service layer with DAG cycle detection (TDD) + quota + audit
+- [ ] 03-05-PLAN.md — HTTP handlers + route wiring + batch endpoint
 
 ### Phase 4: Occurrence Materialization
 **Goal**: The scheduler loop reliably materializes occurrences from schedule definitions and creates jobs, correctly handling timezones, DST transitions, and misfires
