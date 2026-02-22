@@ -7,15 +7,62 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tickengine/tick-engine/internal/api/handler"
 	customMiddleware "github.com/tickengine/tick-engine/internal/api/middleware"
+	"github.com/tickengine/tick-engine/internal/repository"
+	"github.com/tickengine/tick-engine/internal/service"
 )
 
 // Dependencies holds references to handlers, middleware, and repositories
-// that are wired together when constructing the router. Handlers and
-// service-layer fields will be populated in Plan 05.
+// that are wired together when constructing the router.
 type Dependencies struct {
-	TenantRepo  customMiddleware.TenantRepository
+	// Repositories
+	TenantRepo customMiddleware.TenantRepository
+
+	// Middleware
 	RateLimiter *customMiddleware.RateLimitMiddleware
+
+	// Handlers
+	ScheduleHandler *handler.ScheduleHandler
+	AuditHandler    *handler.AuditHandler
+	QuotaHandler    *handler.QuotaHandler
+	BatchHandler    *handler.BatchHandler
+}
+
+// NewDependencies creates the full dependency graph from a database connection pool.
+// Wires repositories -> services -> handlers following the three-layer architecture.
+func NewDependencies(pool *pgxpool.Pool) Dependencies {
+	// Create repositories.
+	tenantRepo := repository.NewTenantRepository(pool)
+	scheduleRepo := repository.NewScheduleRepository(pool)
+	auditRepo := repository.NewAuditRepository(pool)
+	quotaRepo := repository.NewQuotaRepository()
+	idempotencyRepo := repository.NewIdempotencyRepository(pool)
+
+	// Create services.
+	quotaService := service.NewQuotaService(pool, quotaRepo)
+	auditService := service.NewAuditService(auditRepo)
+	scheduleService := service.NewScheduleService(pool, scheduleRepo, auditRepo, quotaService, idempotencyRepo)
+
+	// Create handlers.
+	scheduleHandler := handler.NewScheduleHandler(scheduleService)
+	auditHandler := handler.NewAuditHandler(auditService)
+	quotaHandler := handler.NewQuotaHandler(quotaService)
+	batchHandler := handler.NewBatchHandler(scheduleService)
+
+	// Create middleware.
+	rateLimiter := customMiddleware.NewRateLimiter(50.0, 10)
+
+	return Dependencies{
+		TenantRepo:      tenantRepo,
+		RateLimiter:     rateLimiter,
+		ScheduleHandler: scheduleHandler,
+		AuditHandler:    auditHandler,
+		QuotaHandler:    quotaHandler,
+		BatchHandler:    batchHandler,
+	}
 }
 
 // NewRouter creates a chi.Router with the full middleware stack and route groups.
@@ -53,7 +100,36 @@ func NewRouter(deps Dependencies) chi.Router {
 		r.Use(customMiddleware.TenantRequired(deps.TenantRepo))
 		r.Use(deps.RateLimiter.Handler)
 
-		// Routes registered by Plan 05 (schedule CRUD, audit, quotas).
+		// Schedule endpoints.
+		r.Route("/schedules", func(r chi.Router) {
+			// Creation endpoints (separate per type -- per CONTEXT.md locked decision).
+			r.Post("/cron", deps.ScheduleHandler.CreateCron)
+			r.Post("/interval", deps.ScheduleHandler.CreateInterval)
+			r.Post("/one-time", deps.ScheduleHandler.CreateOneTime)
+
+			// Batch endpoint.
+			r.Post("/batch", deps.BatchHandler.Handle)
+
+			// List all schedules.
+			r.Get("/", deps.ScheduleHandler.List)
+
+			// Single schedule operations (unified path -- per CONTEXT.md locked decision).
+			r.Route("/{id}", func(r chi.Router) {
+				r.Get("/", deps.ScheduleHandler.Get)
+				r.Patch("/", deps.ScheduleHandler.Update)
+				r.Delete("/", deps.ScheduleHandler.Delete)
+
+				// State transition action endpoints (per CONTEXT.md locked decision).
+				r.Post("/pause", deps.ScheduleHandler.Pause)
+				r.Post("/resume", deps.ScheduleHandler.Resume)
+			})
+		})
+
+		// Audit endpoint (per CONTEXT.md locked decision).
+		r.Get("/audit", deps.AuditHandler.List)
+
+		// Quota introspection endpoint (per CONTEXT.md locked decision).
+		r.Get("/quotas", deps.QuotaHandler.Get)
 	})
 
 	return r
