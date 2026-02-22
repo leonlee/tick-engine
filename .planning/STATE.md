@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 3 of 9 (Schedule Management API)
-Plan: 4 of 5 in current phase
-Status: In Progress
-Last activity: 2026-02-22 -- Completed 03-04-PLAN.md (service layer with DAG, quota, audit)
+Plan: 5 of 5 in current phase
+Status: Phase Complete
+Last activity: 2026-02-22 -- Completed 03-05-PLAN.md (HTTP handlers and route wiring)
 
-Progress: [████████░░] 80%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 11
+- Total plans completed: 12
 - Average duration: 4min
-- Total execution time: 0.68 hours
+- Total execution time: 0.78 hours
 
 **By Phase:**
 
@@ -29,10 +29,10 @@ Progress: [████████░░] 80%
 |-------|-------|-------|----------|
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
-| 3 - Schedule Management API | 4/5 | 12min | 3min |
+| 3 - Schedule Management API | 5/5 | 18min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 02-04 (5min), 03-01 (2min), 03-02 (2min), 03-03 (2min), 03-04 (6min)
+- Last 5 plans: 03-01 (2min), 03-02 (2min), 03-03 (2min), 03-04 (6min), 03-05 (6min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -82,6 +82,9 @@ Recent decisions affecting current work:
 - [03-04]: Sorted DFS node iteration for deterministic cycle detection results across Go map key ordering
 - [03-04]: Service methods accept quotaConfig as parameter (not loaded internally) for testability without tenant repo dependency
 - [03-04]: Service-layer error types (ValidationError, QuotaExceededError, etc.) in service package, not domain
+- [03-05]: GetQuotaInfoReadOnly on QuotaService manages its own transaction for read-only handler use
+- [03-05]: BatchCreate/BatchDelete on ScheduleService for transactional all-or-nothing batch operations
+- [03-05]: Centralized writeServiceError in handler package maps all error types to HTTP status codes
 
 ### Pending Todos
 
@@ -96,5 +99,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-22
-Stopped at: Completed 03-04-PLAN.md (service layer with DAG, quota, audit)
-Resume file: .planning/phases/03-schedule-management-api/03-04-SUMMARY.md
+Stopped at: Completed 03-05-PLAN.md (HTTP handlers and route wiring -- Phase 3 complete)
+Resume file: .planning/phases/03-schedule-management-api/03-05-SUMMARY.md
