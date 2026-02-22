@@ -15,7 +15,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [ ] **SCHED-04**: Schedule evaluation respects configured timezone including DST transitions
 - [x] **SCHED-05**: User can create, read, update, pause, resume, and delete schedules via API
 - [ ] **SCHED-06**: System applies configurable misfire policies (skip, fire_now, catch_up, next_only, clamp) with grace windows
-- [ ] **SCHED-07**: User can create schedules dynamically at runtime via API
+- [x] **SCHED-07**: User can create schedules dynamically at runtime via API
 
 ### Execution
 
@@ -35,8 +35,8 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Multi-Tenancy
 
-- [ ] **TENT-01**: Each tenant's schedules, jobs, and runs are logically isolated
-- [ ] **TENT-02**: Per-tenant quotas limit schedules, concurrent jobs, and QPS
+- [x] **TENT-01**: Each tenant's schedules, jobs, and runs are logically isolated
+- [x] **TENT-02**: Per-tenant quotas limit schedules, concurrent jobs, and QPS
 - [ ] **TENT-03**: Tenants have configurable priority levels affecting dispatch ordering
 - [ ] **TENT-04**: Saturated tenants automatically switch to aggressive misfire policies without affecting others
 
@@ -106,7 +106,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCHED-04 | Phase 4 | Pending |
 | SCHED-05 | Phase 3 | Complete |
 | SCHED-06 | Phase 4 | Pending |
-| SCHED-07 | Phase 3 | Pending |
+| SCHED-07 | Phase 3 | Complete |
 | EXEC-01 | Phase 5 | Pending |
 | EXEC-02 | Phase 5 | Pending |
 | EXEC-03 | Phase 5 | Pending |
@@ -117,8 +117,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-08 | Phase 2 | Complete |
 | DEPS-01 | Phase 8 | Pending |
 | DEPS-02 | Phase 3 | Pending |
-| TENT-01 | Phase 3 | Pending |
-| TENT-02 | Phase 3 | Pending |
+| TENT-01 | Phase 3 | Complete |
+| TENT-02 | Phase 3 | Complete |
 | TENT-03 | Phase 7 | Pending |
 | TENT-04 | Phase 7 | Pending |
 | OBSV-01 | Phase 9 | Pending |

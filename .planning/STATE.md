@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 3 of 9 (Schedule Management API)
-Plan: 1 of 5 in current phase
+Plan: 3 of 5 in current phase
 Status: In Progress
-Last activity: 2026-02-22 -- Completed 03-01-PLAN.md (schema extensions, domain types, dependencies)
+Last activity: 2026-02-22 -- Completed 03-03-PLAN.md (HTTP transport foundation)
 
 Progress: [████████░░] 80%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 8
+- Total plans completed: 10
 - Average duration: 4min
-- Total execution time: 0.51 hours
+- Total execution time: 0.58 hours
 
 **By Phase:**
 
@@ -29,10 +29,10 @@ Progress: [████████░░] 80%
 |-------|-------|-------|----------|
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
-| 3 - Schedule Management API | 1/5 | 2min | 2min |
+| 3 - Schedule Management API | 3/5 | 6min | 2min |
 
 **Recent Trend:**
-- Last 5 plans: 02-02 (6min), 02-03 (6min), 02-04 (5min), 03-01 (2min)
+- Last 5 plans: 02-03 (6min), 02-04 (5min), 03-01 (2min), 03-02 (2min), 03-03 (2min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -73,6 +73,12 @@ Recent decisions affecting current work:
 - [03-01]: JSONB columns depends_on and labels use sensible defaults ([] and {} respectively)
 - [03-01]: ScheduleStateArchived is terminal with no outbound transitions
 - [03-01]: TenantQuotaConfig defaults: 1000 schedules, 100 concurrent jobs, 50 QPS, 10 burst
+- [03-03]: TenantRepository interface in middleware package to avoid circular imports with repository
+- [03-03]: Rate limiter uses non-blocking Allow(); quota headers on every response including rejected
+- [03-03]: Content type enforcement only on POST/PATCH/PUT; GET/DELETE skip check
+- [Phase 03-02]: Shared insertAuditInTx helper used by schedule repo methods and audit repo to avoid duplication
+- [Phase 03-02]: QuotaRepository is stateless (no pool needed) -- operates only within caller-provided transactions
+- [Phase 03-02]: Audit List builds WHERE clause dynamically from AuditFilters to support flexible querying
 
 ### Pending Todos
 
@@ -87,5 +93,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-22
-Stopped at: Completed 03-01-PLAN.md (schema extensions, domain types, dependencies)
-Resume file: .planning/phases/03-schedule-management-api/03-01-SUMMARY.md
+Stopped at: Completed 03-03-PLAN.md (HTTP transport foundation)
+Resume file: .planning/phases/03-schedule-management-api/03-03-SUMMARY.md
