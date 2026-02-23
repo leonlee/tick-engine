@@ -29,6 +29,7 @@ var ScheduleStateTransitions = map[State][]State{
 type ScheduleState struct {
 	ScheduleID           ulid.ULID
 	TenantID             ulid.ULID
+	PartitionID          int
 	State                State
 	LastFireTime         *time.Time
 	NextFireTime         *time.Time

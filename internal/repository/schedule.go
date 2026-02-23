@@ -75,19 +75,19 @@ func (r *pgxScheduleRepository) CreateInTx(ctx context.Context, tx pgx.Tx, def *
 	// Insert schedule_definition.
 	_, err = tx.Exec(ctx, `
 		INSERT INTO schedule_definitions (
-			schedule_id, tenant_id, version, type, cron_expr, interval_ms,
+			schedule_id, tenant_id, version, type, partition_id, cron_expr, interval_ms,
 			timezone, start_at, end_at, misfire_policy, grace_window_ms,
 			max_catchup, payload_template, handler_ref, idempotency_key_tpl,
 			timeout_ms, retry_config, metadata, depends_on, labels,
 			deleted_at, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19, $20,
-			$21, $22, $23
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12,
+			$13, $14, $15, $16,
+			$17, $18, $19, $20, $21,
+			$22, $23, $24
 		)`,
-		def.ID.String(), def.TenantID.String(), def.Version, def.Type, def.CronExpr, def.IntervalMs,
+		def.ID.String(), def.TenantID.String(), def.Version, def.Type, def.PartitionID, def.CronExpr, def.IntervalMs,
 		def.Timezone, def.StartAt, def.EndAt, def.MisfirePolicy, def.GraceWindowMs,
 		def.MaxCatchup, def.PayloadTemplate, def.HandlerRef, def.IdempotencyKeyTpl,
 		def.TimeoutMs, def.RetryConfig, def.Metadata, dependsOnJSON, labelsJSON,
@@ -100,11 +100,11 @@ func (r *pgxScheduleRepository) CreateInTx(ctx context.Context, tx pgx.Tx, def *
 	// Insert schedule_state.
 	_, err = tx.Exec(ctx, `
 		INSERT INTO schedule_states (
-			schedule_id, tenant_id, state, last_fire_time, next_fire_time,
+			schedule_id, tenant_id, partition_id, state, last_fire_time, next_fire_time,
 			last_materialized_time, pause_reason, version,
 			deleted_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		state.ScheduleID.String(), state.TenantID.String(), string(state.State),
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		state.ScheduleID.String(), state.TenantID.String(), state.PartitionID, string(state.State),
 		state.LastFireTime, state.NextFireTime,
 		state.LastMaterializedTime, state.PauseReason, state.Version,
 		state.DeletedAt, state.CreatedAt, state.UpdatedAt,
@@ -125,12 +125,12 @@ func (r *pgxScheduleRepository) CreateInTx(ctx context.Context, tx pgx.Tx, def *
 func (r *pgxScheduleRepository) GetByID(ctx context.Context, tenantID ulid.ULID, scheduleID ulid.ULID) (*domain.ScheduleDefinition, *domain.ScheduleState, error) {
 	row := r.pool.QueryRow(ctx, `
 		SELECT
-			d.schedule_id, d.tenant_id, d.version, d.type, d.cron_expr, d.interval_ms,
+			d.schedule_id, d.tenant_id, d.version, d.type, d.partition_id, d.cron_expr, d.interval_ms,
 			d.timezone, d.start_at, d.end_at, d.misfire_policy, d.grace_window_ms,
 			d.max_catchup, d.payload_template, d.handler_ref, d.idempotency_key_tpl,
 			d.timeout_ms, d.retry_config, d.metadata, d.depends_on, d.labels,
 			d.deleted_at, d.created_at, d.updated_at,
-			s.state, s.last_fire_time, s.next_fire_time, s.last_materialized_time,
+			s.partition_id, s.state, s.last_fire_time, s.next_fire_time, s.last_materialized_time,
 			s.pause_reason, s.version, s.deleted_at, s.created_at, s.updated_at
 		FROM schedule_definitions d
 		JOIN schedule_states s ON d.schedule_id = s.schedule_id AND d.tenant_id = s.tenant_id
@@ -155,7 +155,7 @@ func (r *pgxScheduleRepository) List(ctx context.Context, tenantID ulid.ULID, of
 	if includeArchived {
 		query = `
 			SELECT
-				d.schedule_id, d.tenant_id, d.version, d.type, d.cron_expr, d.interval_ms,
+				d.schedule_id, d.tenant_id, d.version, d.type, d.partition_id, d.cron_expr, d.interval_ms,
 				d.timezone, d.start_at, d.end_at, d.misfire_policy, d.grace_window_ms,
 				d.max_catchup, d.payload_template, d.handler_ref, d.idempotency_key_tpl,
 				d.timeout_ms, d.retry_config, d.metadata, d.depends_on, d.labels,
@@ -168,7 +168,7 @@ func (r *pgxScheduleRepository) List(ctx context.Context, tenantID ulid.ULID, of
 	} else {
 		query = `
 			SELECT
-				d.schedule_id, d.tenant_id, d.version, d.type, d.cron_expr, d.interval_ms,
+				d.schedule_id, d.tenant_id, d.version, d.type, d.partition_id, d.cron_expr, d.interval_ms,
 				d.timezone, d.start_at, d.end_at, d.misfire_policy, d.grace_window_ms,
 				d.max_catchup, d.payload_template, d.handler_ref, d.idempotency_key_tpl,
 				d.timeout_ms, d.retry_config, d.metadata, d.depends_on, d.labels,
@@ -357,12 +357,12 @@ func scanScheduleRow(row pgx.Row) (*domain.ScheduleDefinition, *domain.ScheduleS
 	)
 
 	err := row.Scan(
-		&scheduleIDStr, &tenantIDStr, &def.Version, &def.Type, &def.CronExpr, &def.IntervalMs,
+		&scheduleIDStr, &tenantIDStr, &def.Version, &def.Type, &def.PartitionID, &def.CronExpr, &def.IntervalMs,
 		&def.Timezone, &def.StartAt, &def.EndAt, &def.MisfirePolicy, &def.GraceWindowMs,
 		&def.MaxCatchup, &def.PayloadTemplate, &def.HandlerRef, &def.IdempotencyKeyTpl,
 		&def.TimeoutMs, &def.RetryConfig, &def.Metadata, &dependsOnRaw, &labelsRaw,
 		&def.DeletedAt, &def.CreatedAt, &def.UpdatedAt,
-		&stateStr, &state.LastFireTime, &state.NextFireTime, &state.LastMaterializedTime,
+		&state.PartitionID, &stateStr, &state.LastFireTime, &state.NextFireTime, &state.LastMaterializedTime,
 		&state.PauseReason, &state.Version, &state.DeletedAt, &state.CreatedAt, &state.UpdatedAt,
 	)
 	if err != nil {
@@ -411,7 +411,7 @@ func scanScheduleListRow(rows pgx.Rows) (*domain.ScheduleDefinition, int64, erro
 	)
 
 	err := rows.Scan(
-		&scheduleIDStr, &tenantIDStr, &def.Version, &def.Type, &def.CronExpr, &def.IntervalMs,
+		&scheduleIDStr, &tenantIDStr, &def.Version, &def.Type, &def.PartitionID, &def.CronExpr, &def.IntervalMs,
 		&def.Timezone, &def.StartAt, &def.EndAt, &def.MisfirePolicy, &def.GraceWindowMs,
 		&def.MaxCatchup, &def.PayloadTemplate, &def.HandlerRef, &def.IdempotencyKeyTpl,
 		&def.TimeoutMs, &def.RetryConfig, &def.Metadata, &dependsOnRaw, &labelsRaw,

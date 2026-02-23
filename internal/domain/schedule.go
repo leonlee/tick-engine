@@ -15,6 +15,7 @@ type ScheduleDefinition struct {
 	TenantID          ulid.ULID
 	Version           int64
 	Type              string // "one_time", "cron", "interval"
+	PartitionID       int
 	CronExpr          *string
 	IntervalMs        *int64
 	Timezone          string
