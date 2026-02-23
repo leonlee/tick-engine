@@ -1,16 +1,136 @@
 package main
 
 import (
-	_ "github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "github.com/knadh/koanf/parsers/toml"
-	_ "github.com/knadh/koanf/providers/env"
-	_ "github.com/knadh/koanf/providers/file"
-	_ "github.com/knadh/koanf/v2"
-	_ "github.com/oklog/ulid/v2"
-	_ "github.com/pressly/goose/v3"
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/tickengine/tick-engine/internal/api"
+	"github.com/tickengine/tick-engine/internal/cluster"
+	"github.com/tickengine/tick-engine/internal/config"
+	"github.com/tickengine/tick-engine/internal/partition"
+	"github.com/tickengine/tick-engine/internal/storage/postgres"
 )
 
 func main() {
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	// 1. Config
+	cfg, err := config.Load(config.DefaultConfigPath)
+	if err != nil {
+		logger.Error("config load failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("config loaded")
+
+	// 2. Pools (do NOT defer Close -- shutdown is explicit and ordered)
+	pools, err := postgres.NewPools(ctx, cfg.DB)
+	if err != nil {
+		logger.Error("pool creation failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("pools ready")
+
+	// 3. Migrations
+	if err := postgres.RunMigrations(ctx, cfg.DB.URL); err != nil {
+		pools.Close()
+		logger.Error("migrations failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("migrations complete")
+
+	// 4. Partition bootstrap
+	bootstrapResult, err := partition.Bootstrap(partition.BootstrapConfig{
+		NodeConfig: cluster.NodeConfig{
+			ID:        cfg.Cluster.NodeID,
+			BindAddr:  cfg.Cluster.BindAddr,
+			DataDir:   cfg.Cluster.DataDir,
+			JoinAddr:  cfg.Cluster.JoinAddr,
+			Bootstrap: cfg.Cluster.JoinAddr == "",
+		},
+		PartitionCount: cfg.DB.AppPartitionCount,
+	})
+	if err != nil {
+		pools.Close()
+		logger.Error("partition bootstrap failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("partition bootstrap complete")
+
+	// 5. Lease manager (CRITICAL: uses dedicated lease pool, not general pool)
+	leaseStore := partition.NewLeaseStore(pools.Lease)
+	manager := partition.NewManager(
+		partition.ManagerConfig{
+			TTL:           cfg.Lease.TTL,
+			RenewInterval: cfg.Lease.RenewInterval,
+			StartupDelay:  cfg.Cluster.StartupDelay,
+			NodeID:        cfg.Cluster.NodeID,
+		},
+		leaseStore,
+		bootstrapResult.Ring,
+		logger,
+	)
+	if err := manager.Start(ctx); err != nil {
+		_ = bootstrapResult.Node.Shutdown()
+		pools.Close()
+		logger.Error("lease manager start failed", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("lease manager started")
+
+	// 6. API dependencies + router (general pool for repositories)
+	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
+	router := api.NewRouter(deps)
+	logger.Info("router ready")
+
+	// 7. HTTP server
+	srv := &http.Server{
+		Addr:    cfg.Server.Addr,
+		Handler: router,
+	}
+
+	// 8. Signal handling
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("http server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	logger.Info("http server listening", "addr", cfg.Server.Addr)
+
+	// 9. Wait for signal + graceful shutdown (CONTEXT.md locked order)
+	<-sigCh
+	logger.Info("shutdown signal received")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Shutdown order: HTTP server -> lease manager -> Raft node -> pools
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("http server shutdown error", "error", err)
+	}
+	logger.Info("http server stopped")
+
+	if err := manager.Stop(shutdownCtx); err != nil {
+		logger.Error("lease manager stop error", "error", err)
+	}
+	logger.Info("lease manager stopped")
+
+	if err := bootstrapResult.Node.Shutdown(); err != nil {
+		logger.Error("raft node shutdown error", "error", err)
+	}
+	logger.Info("raft node stopped")
+
+	pools.Close()
+	logger.Info("pools closed, shutdown complete")
 }
