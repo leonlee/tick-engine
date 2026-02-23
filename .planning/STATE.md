@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 3.1 (Cross-Phase Integration Wiring)
-Plan: 1 of 2 in current phase
-Status: In Progress
-Last activity: 2026-02-23 -- Completed 03.1-01-PLAN.md (Partition assignment and config wiring)
+Plan: 2 of 2 in current phase
+Status: Phase Complete
+Last activity: 2026-02-23 -- Completed 03.1-02-PLAN.md (Main.go startup and shutdown wiring)
 
-Progress: [█████-----] 50%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 13
+- Total plans completed: 14
 - Average duration: 4min
-- Total execution time: 0.88 hours
+- Total execution time: 0.91 hours
 
 **By Phase:**
 
@@ -30,10 +30,10 @@ Progress: [█████-----] 50%
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
 | 3 - Schedule Management API | 5/5 | 18min | 4min |
-| 3.1 - Cross-Phase Integration Wiring | 1/2 | 6min | 6min |
+| 3.1 - Cross-Phase Integration Wiring | 2/2 | 8min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 03-02 (2min), 03-03 (2min), 03-04 (6min), 03-05 (6min), 03.1-01 (6min)
+- Last 5 plans: 03-03 (2min), 03-04 (6min), 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -89,6 +89,9 @@ Recent decisions affecting current work:
 - [03.1-01]: AssignPartition returns error on invalid partition count (validation per CONTEXT.md locked decision)
 - [03.1-01]: NewDependencies keeps *pgxpool.Pool parameter (not *postgres.Pools) -- API layer unaware of pool separation
 - [03.1-01]: PartitionID set on both ScheduleDefinition and ScheduleState in all 4 creation paths
+- [03.1-02]: Bootstrap mode auto-detected from JoinAddr: empty JoinAddr sets NodeConfig.Bootstrap=true
+- [03.1-02]: Readiness flag on Dependencies struct (not global) -- testable and explicit
+- [03.1-02]: 15-second shutdown timeout via context.WithTimeout for graceful drain
 
 ### Pending Todos
 
@@ -103,5 +106,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-23
-Stopped at: Completed 03.1-01-PLAN.md (Partition assignment and config wiring)
-Resume file: .planning/phases/03.1-cross-phase-integration-wiring/03.1-01-SUMMARY.md
+Stopped at: Completed 03.1-02-PLAN.md (Main.go startup and shutdown wiring) -- Phase 3.1 complete
+Resume file: .planning/phases/03.1-cross-phase-integration-wiring/03.1-02-SUMMARY.md
