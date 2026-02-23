@@ -23,6 +23,12 @@ type Config struct {
 	Log       LogConfig       `koanf:"log"`
 	Scheduler SchedulerConfig `koanf:"scheduler"`
 	Cluster   ClusterConfig   `koanf:"cluster"`
+	Server    ServerConfig    `koanf:"server"`
+}
+
+// ServerConfig holds HTTP server settings.
+type ServerConfig struct {
+	Addr string `koanf:"addr"` // Default: ":8080"
 }
 
 // DBConfig holds database connection and pool settings.
@@ -122,7 +128,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -189,6 +195,11 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Scheduler.MisfireGraceMs == 0 {
 		c.Scheduler.MisfireGraceMs = 60000
+	}
+
+	// Server defaults
+	if c.Server.Addr == "" {
+		c.Server.Addr = ":8080"
 	}
 
 	// Cluster defaults

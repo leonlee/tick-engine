@@ -188,11 +188,12 @@ func TestScheduleService_CreateCronSchedule_Success(t *testing.T) {
 	quotaService := NewQuotaService(nil, quotaRepo)
 
 	svc := &ScheduleService{
-		scheduleRepo:    scheduleRepo,
-		auditRepo:       auditRepo,
-		quotaService:    quotaService,
-		idempotencyRepo: idempotencyRepo,
-		cronParser:      testCronParser(),
+		scheduleRepo:      scheduleRepo,
+		auditRepo:         auditRepo,
+		quotaService:      quotaService,
+		idempotencyRepo:   idempotencyRepo,
+		appPartitionCount: 256,
+		cronParser:        testCronParser(),
 	}
 
 	// Mock the pool.Begin by embedding a service wrapper that uses mockTx.
@@ -241,7 +242,8 @@ func TestScheduleService_CreateCronSchedule_Success(t *testing.T) {
 
 func TestScheduleService_CreateCronSchedule_InvalidCronExpr(t *testing.T) {
 	svc := &ScheduleService{
-		cronParser: testCronParser(),
+		appPartitionCount: 256,
+		cronParser:        testCronParser(),
 	}
 
 	// Validate cron expression parsing returns ValidationError.
@@ -414,7 +416,8 @@ func TestScheduleService_GetScheduleNotFound(t *testing.T) {
 	}
 
 	svc := &ScheduleService{
-		scheduleRepo: scheduleRepo,
+		scheduleRepo:      scheduleRepo,
+		appPartitionCount: 256,
 	}
 
 	ctx := context.Background()
@@ -454,7 +457,8 @@ func TestScheduleService_UpdateVersionConflict(t *testing.T) {
 	}
 
 	_ = &ScheduleService{
-		scheduleRepo: scheduleRepo,
+		scheduleRepo:      scheduleRepo,
+		appPartitionCount: 256,
 	}
 
 	// Simulate version mismatch check from UpdateSchedule.
@@ -496,7 +500,8 @@ func TestScheduleService_ListSchedules(t *testing.T) {
 	}
 
 	svc := &ScheduleService{
-		scheduleRepo: scheduleRepo,
+		scheduleRepo:      scheduleRepo,
+		appPartitionCount: 256,
 	}
 
 	ctx := context.Background()

@@ -12,34 +12,40 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
 
 // ScheduleService orchestrates schedule CRUD operations with quota enforcement,
 // DAG validation, audit logging, and idempotency support.
 type ScheduleService struct {
-	pool            *pgxpool.Pool
-	scheduleRepo    repository.ScheduleRepository
-	auditRepo       repository.AuditRepository
-	quotaService    *QuotaService
-	idempotencyRepo repository.IdempotencyRepository
-	cronParser      cron.Parser
+	pool               *pgxpool.Pool
+	scheduleRepo       repository.ScheduleRepository
+	auditRepo          repository.AuditRepository
+	quotaService       *QuotaService
+	idempotencyRepo    repository.IdempotencyRepository
+	appPartitionCount  int
+	cronParser         cron.Parser
 }
 
 // NewScheduleService creates a new ScheduleService with all required dependencies.
+// appPartitionCount is the number of application-level partitions (e.g., 256) used
+// for hash-based partition assignment at schedule creation time.
 func NewScheduleService(
 	pool *pgxpool.Pool,
 	scheduleRepo repository.ScheduleRepository,
 	auditRepo repository.AuditRepository,
 	quotaService *QuotaService,
 	idempotencyRepo repository.IdempotencyRepository,
+	appPartitionCount int,
 ) *ScheduleService {
 	return &ScheduleService{
-		pool:            pool,
-		scheduleRepo:    scheduleRepo,
-		auditRepo:       auditRepo,
-		quotaService:    quotaService,
-		idempotencyRepo: idempotencyRepo,
+		pool:              pool,
+		scheduleRepo:      scheduleRepo,
+		auditRepo:         auditRepo,
+		quotaService:      quotaService,
+		idempotencyRepo:   idempotencyRepo,
+		appPartitionCount: appPartitionCount,
 		// 5-field cron (minute hour dom month dow) plus descriptors (@daily, @weekly, etc.)
 		cronParser: cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor),
 	}
@@ -179,6 +185,12 @@ func (s *ScheduleService) CreateCronSchedule(ctx context.Context, tenantID ulid.
 	// 6. Generate schedule ID.
 	scheduleID := domain.NewID()
 
+	// 6a. Assign partition.
+	partID, err := partition.AssignPartition(tenantID.String(), scheduleID.String(), s.appPartitionCount)
+	if err != nil {
+		return nil, fmt.Errorf("assign partition: %w", err)
+	}
+
 	// 7. Validate DAG if depends_on is set.
 	if len(req.DependsOn) > 0 {
 		graph, err := s.scheduleRepo.GetDependsOnGraph(ctx, tenantID)
@@ -207,6 +219,7 @@ func (s *ScheduleService) CreateCronSchedule(ctx context.Context, tenantID ulid.
 		TenantID:          tenantID,
 		Version:           1,
 		Type:              "cron",
+		PartitionID:       partID,
 		CronExpr:          &cronExpr,
 		Timezone:          req.Timezone,
 		EndAt:             req.EndAt,
@@ -231,13 +244,14 @@ func (s *ScheduleService) CreateCronSchedule(ctx context.Context, tenantID ulid.
 	}
 
 	state := &domain.ScheduleState{
-		ScheduleID:  scheduleID,
-		TenantID:    tenantID,
-		State:       domain.ScheduleStateActive,
+		ScheduleID:   scheduleID,
+		TenantID:     tenantID,
+		PartitionID:  partID,
+		State:        domain.ScheduleStateActive,
 		NextFireTime: nextFire,
-		Version:     1,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		Version:      1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 
 	// 11. Build audit log entry.
@@ -335,6 +349,12 @@ func (s *ScheduleService) CreateIntervalSchedule(ctx context.Context, tenantID u
 	// 7. Generate schedule ID.
 	scheduleID := domain.NewID()
 
+	// 7a. Assign partition.
+	partID, err := partition.AssignPartition(tenantID.String(), scheduleID.String(), s.appPartitionCount)
+	if err != nil {
+		return nil, fmt.Errorf("assign partition: %w", err)
+	}
+
 	// 8. Validate DAG if depends_on is set.
 	if len(req.DependsOn) > 0 {
 		graph, err := s.scheduleRepo.GetDependsOnGraph(ctx, tenantID)
@@ -363,6 +383,7 @@ func (s *ScheduleService) CreateIntervalSchedule(ctx context.Context, tenantID u
 		TenantID:          tenantID,
 		Version:           1,
 		Type:              "interval",
+		PartitionID:       partID,
 		IntervalMs:        &req.IntervalMs,
 		Timezone:          req.Timezone,
 		StartAt:           &startAt,
@@ -385,6 +406,7 @@ func (s *ScheduleService) CreateIntervalSchedule(ctx context.Context, tenantID u
 	state := &domain.ScheduleState{
 		ScheduleID:   scheduleID,
 		TenantID:     tenantID,
+		PartitionID:  partID,
 		State:        domain.ScheduleStateActive,
 		NextFireTime: &nextFire,
 		Version:      1,
@@ -478,6 +500,12 @@ func (s *ScheduleService) CreateOneTimeSchedule(ctx context.Context, tenantID ul
 	// 6. Generate schedule ID.
 	scheduleID := domain.NewID()
 
+	// 6a. Assign partition.
+	partID, err := partition.AssignPartition(tenantID.String(), scheduleID.String(), s.appPartitionCount)
+	if err != nil {
+		return nil, fmt.Errorf("assign partition: %w", err)
+	}
+
 	// 7. Validate DAG if depends_on is set.
 	if len(req.DependsOn) > 0 {
 		graph, err := s.scheduleRepo.GetDependsOnGraph(ctx, tenantID)
@@ -502,6 +530,7 @@ func (s *ScheduleService) CreateOneTimeSchedule(ctx context.Context, tenantID ul
 		TenantID:          tenantID,
 		Version:           1,
 		Type:              "one_time",
+		PartitionID:       partID,
 		Timezone:          req.Timezone,
 		StartAt:           &startAt,
 		MisfirePolicy:     req.MisfirePolicy,
@@ -521,6 +550,7 @@ func (s *ScheduleService) CreateOneTimeSchedule(ctx context.Context, tenantID ul
 	state := &domain.ScheduleState{
 		ScheduleID:   scheduleID,
 		TenantID:     tenantID,
+		PartitionID:  partID,
 		State:        domain.ScheduleStateActive,
 		NextFireTime: &startAt,
 		Version:      1,
@@ -909,6 +939,12 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 		scheduleID := domain.NewID()
 		loc, _ := time.LoadLocation(item.Timezone) // Already validated above.
 
+		// Assign partition for this batch item.
+		partID, err := partition.AssignPartition(tenantID.String(), scheduleID.String(), s.appPartitionCount)
+		if err != nil {
+			return nil, fmt.Errorf("batch item %d assign partition: %w", i, err)
+		}
+
 		dependsOn, err := parseULIDs(item.DependsOn)
 		if err != nil {
 			return nil, &ValidationError{Field: fmt.Sprintf("items[%d].depends_on", i), Message: err.Error()}
@@ -940,6 +976,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			}
 			def = &domain.ScheduleDefinition{
 				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "cron",
+				PartitionID: partID,
 				CronExpr: &cronExpr, Timezone: item.Timezone,
 				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
 				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
@@ -947,6 +984,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			}
 			state = &domain.ScheduleState{
 				ScheduleID: scheduleID, TenantID: tenantID,
+				PartitionID: partID,
 				State: domain.ScheduleStateActive, NextFireTime: nextFire,
 				Version: 1, CreatedAt: now, UpdatedAt: now,
 			}
@@ -957,6 +995,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			nextFireTimes = []time.Time{nextFire}
 			def = &domain.ScheduleDefinition{
 				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "interval",
+				PartitionID: partID,
 				IntervalMs: &item.IntervalMs, StartAt: &startAt, Timezone: item.Timezone,
 				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
 				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
@@ -964,6 +1003,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			}
 			state = &domain.ScheduleState{
 				ScheduleID: scheduleID, TenantID: tenantID,
+				PartitionID: partID,
 				State: domain.ScheduleStateActive, NextFireTime: &nextFire,
 				Version: 1, CreatedAt: now, UpdatedAt: now,
 			}
@@ -973,6 +1013,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			nextFireTimes = []time.Time{startAt}
 			def = &domain.ScheduleDefinition{
 				ID: scheduleID, TenantID: tenantID, Version: 1, Type: "one_time",
+				PartitionID: partID,
 				StartAt: &startAt, Timezone: item.Timezone,
 				MisfirePolicy: item.MisfirePolicy, PayloadTemplate: item.Payload,
 				HandlerRef: item.HandlerRef, DependsOn: dependsOn, Labels: item.Labels,
@@ -980,6 +1021,7 @@ func (s *ScheduleService) BatchCreate(ctx context.Context, tenantID ulid.ULID, i
 			}
 			state = &domain.ScheduleState{
 				ScheduleID: scheduleID, TenantID: tenantID,
+				PartitionID: partID,
 				State: domain.ScheduleStateActive, NextFireTime: &startAt,
 				Version: 1, CreatedAt: now, UpdatedAt: now,
 			}

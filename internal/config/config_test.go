@@ -323,6 +323,11 @@ url = "postgres://localhost/db"
 	if cfg.Cluster.JoinAddr != "" {
 		t.Errorf("Cluster.JoinAddr = %q, want empty (bootstrap new cluster)", cfg.Cluster.JoinAddr)
 	}
+
+	// Server defaults
+	if cfg.Server.Addr != ":8080" {
+		t.Errorf("Server.Addr = %q, want default :8080", cfg.Server.Addr)
+	}
 }
 
 func TestLoad_MultipleValidationErrors(t *testing.T) {
@@ -551,6 +556,24 @@ func TestEnvCallback_Cluster(t *testing.T) {
 		{"TICK_CLUSTER_NODE_ID", "cluster.node_id"},
 		{"TICK_CLUSTER_JOIN_ADDR", "cluster.join_addr"},
 		{"TICK_CLUSTER_STARTUP_DELAY", "cluster.startup_delay"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := envCallback(tt.input)
+			if got != tt.want {
+				t.Errorf("envCallback(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEnvCallback_Server(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"TICK_SERVER_ADDR", "server.addr"},
 	}
 
 	for _, tt := range tests {

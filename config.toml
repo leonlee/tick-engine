@@ -28,6 +28,9 @@ batch_size = 100
 max_inflight = 1000
 misfire_grace_ms = 60000
 
+[server]
+addr = ":8080"
+
 [cluster]
 # node_id = ""         # Auto-generated if empty. Required for multi-node.
 # bind_addr = "127.0.0.1:7946"

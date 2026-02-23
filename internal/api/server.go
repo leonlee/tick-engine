@@ -33,7 +33,9 @@ type Dependencies struct {
 
 // NewDependencies creates the full dependency graph from a database connection pool.
 // Wires repositories -> services -> handlers following the three-layer architecture.
-func NewDependencies(pool *pgxpool.Pool) Dependencies {
+// The pool parameter should be the general pool (pools.General), not the lease pool.
+// appPartitionCount is the number of application-level partitions for schedule assignment.
+func NewDependencies(pool *pgxpool.Pool, appPartitionCount int) Dependencies {
 	// Create repositories.
 	tenantRepo := repository.NewTenantRepository(pool)
 	scheduleRepo := repository.NewScheduleRepository(pool)
@@ -44,7 +46,7 @@ func NewDependencies(pool *pgxpool.Pool) Dependencies {
 	// Create services.
 	quotaService := service.NewQuotaService(pool, quotaRepo)
 	auditService := service.NewAuditService(auditRepo)
-	scheduleService := service.NewScheduleService(pool, scheduleRepo, auditRepo, quotaService, idempotencyRepo)
+	scheduleService := service.NewScheduleService(pool, scheduleRepo, auditRepo, quotaService, idempotencyRepo, appPartitionCount)
 
 	// Create handlers.
 	scheduleHandler := handler.NewScheduleHandler(scheduleService)
