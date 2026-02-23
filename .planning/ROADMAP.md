@@ -117,11 +117,12 @@ Plans:
   2. When occurrences are missed (node downtime, delay), the configured misfire policy (skip, fire_now, catch_up, next_only, clamp) is applied correctly with the grace window
   3. Every materialized job carries a framework-generated idempotency key; duplicate materialization attempts for the same occurrence are rejected
   4. The materialization loop runs continuously, processing all partitions owned by the node, and advances next_fire_time after each materialization
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 04-01: TBD
-- [ ] 04-02: TBD
+- [ ] 04-01-PLAN.md — DST-aware occurrence computation + misfire policy engine (TDD)
+- [ ] 04-02-PLAN.md — Occurrence and job repository layer with idempotent inserts
+- [ ] 04-03-PLAN.md — Materializer service loop + main.go wiring
 
 ### Phase 5: Job Execution
 **Goal**: Jobs are claimed and executed by distributed workers with at-least-once delivery, configurable retries, timeout enforcement, and dead-letter handling
