@@ -59,7 +59,8 @@ func TestApplyMisfirePolicy_FireNow(t *testing.T) {
 
 func TestApplyMisfirePolicy_CatchUp(t *testing.T) {
 	// 5 missed occurrences with "catch_up" policy. ALL 5 return ActionFire.
-	now := time.Date(2026, time.June, 15, 10, 5, 0, 0, time.UTC)
+	// All occurrences must be older than the 60s grace window.
+	now := time.Date(2026, time.June, 15, 10, 10, 0, 0, time.UTC)
 	allMissed := make([]time.Time, 5)
 	for i := 0; i < 5; i++ {
 		allMissed[i] = time.Date(2026, time.June, 15, 10, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Minute)

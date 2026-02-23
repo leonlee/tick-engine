@@ -56,6 +56,7 @@ func TestComputeOccurrences_Cron_SpringForward(t *testing.T) {
 
 	// Cron "30 2 * * *" (2:30 AM daily) across March 8, 2026 spring-forward.
 	// On March 8, 2:30 AM doesn't exist -> fire at 3:00 AM EDT.
+	// From last fire March 7 to now March 10 covers: Mar 8 (gap), Mar 9 (normal).
 	def := &domain.ScheduleDefinition{
 		Type:          "cron",
 		CronExpr:      ptrString("30 2 * * *"),
@@ -65,12 +66,12 @@ func TestComputeOccurrences_Cron_SpringForward(t *testing.T) {
 	state := &domain.ScheduleState{
 		LastFireTime: ptrTime(time.Date(2026, time.March, 7, 2, 30, 0, 0, loc)),
 	}
-	now := time.Date(2026, time.March, 9, 0, 0, 0, 0, loc)
+	now := time.Date(2026, time.March, 10, 0, 0, 0, 0, loc)
 
 	results := ComputeOccurrences(def, state, now, 7*24*time.Hour)
 
 	if len(results) != 2 {
-		t.Fatalf("expected 2 occurrences (Mar 8 adjusted + Mar 8 regular... no, Mar 8 + Mar 8 next day), got %d", len(results))
+		t.Fatalf("expected 2 occurrences (Mar 8 gap-adjusted + Mar 9 normal), got %d", len(results))
 	}
 
 	// March 8: 2:30 AM is in gap -> adjusted to 3:00 AM EDT
@@ -81,6 +82,16 @@ func TestComputeOccurrences_Cron_SpringForward(t *testing.T) {
 	}
 	if !springForwardOcc.IsDSTAdjusted {
 		t.Errorf("spring-forward occurrence: expected IsDSTAdjusted=true")
+	}
+
+	// March 9: 2:30 AM EDT is a normal occurrence
+	normalOcc := results[1]
+	expectedNormal := time.Date(2026, time.March, 9, 2, 30, 0, 0, loc)
+	if !normalOcc.ScheduledTime.Equal(expectedNormal) {
+		t.Errorf("normal occurrence: expected %v, got %v", expectedNormal, normalOcc.ScheduledTime)
+	}
+	if normalOcc.IsDSTAdjusted {
+		t.Errorf("normal occurrence: expected IsDSTAdjusted=false")
 	}
 }
 

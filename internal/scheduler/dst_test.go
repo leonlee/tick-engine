@@ -14,13 +14,9 @@ func TestIsInDSTGap_SpringForward(t *testing.T) {
 		t.Fatalf("failed to load location: %v", err)
 	}
 
-	// Construct 2:30 AM on March 8, 2026 in UTC-5 (EST), then
-	// represent as if it were a wall-clock time in that zone.
-	// 2:30 AM EST = 07:30 UTC. But 2:30 AM doesn't exist in the
-	// gap. We construct the wall-clock components manually.
-	gapTime := time.Date(2026, time.March, 8, 2, 30, 0, 0, loc)
-
-	inGap, adjusted := IsInDSTGap(gapTime, loc)
+	// Ask: does 2:30 AM on March 8, 2026 exist in America/New_York?
+	// It does not (it's in the spring-forward gap).
+	inGap, adjusted := IsInDSTGap(2026, time.March, 8, 2, 30, 0, loc)
 	if !inGap {
 		t.Errorf("expected 2:30 AM on spring-forward day to be in DST gap, got inGap=false")
 	}
@@ -39,14 +35,14 @@ func TestIsInDSTGap_NormalTime(t *testing.T) {
 	}
 
 	// 10:00 AM on a normal day - not in any gap.
-	normalTime := time.Date(2026, time.June, 15, 10, 0, 0, 0, loc)
-
-	inGap, adjusted := IsInDSTGap(normalTime, loc)
+	inGap, constructed := IsInDSTGap(2026, time.June, 15, 10, 0, 0, loc)
 	if inGap {
 		t.Errorf("expected 10:00 AM on normal day not to be in DST gap, got inGap=true")
 	}
-	if !adjusted.Equal(normalTime) {
-		t.Errorf("expected unadjusted time %v, got %v", normalTime, adjusted)
+
+	expected := time.Date(2026, time.June, 15, 10, 0, 0, 0, loc)
+	if !constructed.Equal(expected) {
+		t.Errorf("expected constructed time %v, got %v", expected, constructed)
 	}
 }
 
@@ -58,9 +54,7 @@ func TestIsInDSTGap_FallBack(t *testing.T) {
 	}
 
 	// November 1, 2026 - fall-back day. 1:30 AM exists (it's an overlap, not a gap).
-	fallBackTime := time.Date(2026, time.November, 1, 1, 30, 0, 0, loc)
-
-	inGap, _ := IsInDSTGap(fallBackTime, loc)
+	inGap, _ := IsInDSTGap(2026, time.November, 1, 1, 30, 0, loc)
 	if inGap {
 		t.Errorf("expected 1:30 AM during fall-back not to be in a DST gap (it's an overlap), got inGap=true")
 	}
