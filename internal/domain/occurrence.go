@@ -35,6 +35,7 @@ type Occurrence struct {
 	Generation    int
 	State         State
 	DedupeKey     string
+	PartitionID   int
 	Version       int64
 	CreatedAt     time.Time
 }

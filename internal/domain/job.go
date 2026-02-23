@@ -41,6 +41,7 @@ type Job struct {
 	Payload        json.RawMessage
 	TimeoutMs      int64
 	IdempotencyKey string
+	PartitionID    int
 	Version        int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
