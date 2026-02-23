@@ -12,16 +12,16 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 Phase: 04 (Occurrence Materialization)
 Plan: 2 of 3 in current phase
 Status: In Progress
-Last activity: 2026-02-23 -- Completed 04-02-PLAN.md (Occurrence and job repository layer)
+Last activity: 2026-02-23 -- Completed 04-01-PLAN.md (Occurrence computation foundation)
 
-Progress: [██████░░░░] 33%
+Progress: [██████████] 67%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 16
+- Total plans completed: 17
 - Average duration: 4min
-- Total execution time: 0.99 hours
+- Total execution time: 1.16 hours
 
 **By Phase:**
 
@@ -32,10 +32,10 @@ Progress: [██████░░░░] 33%
 | 3 - Schedule Management API | 5/5 | 18min | 4min |
 | 3.1 - Cross-Phase Integration Wiring | 2/2 | 8min | 4min |
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
-| 4 - Occurrence Materialization | 1/3 | 2min | 2min |
+| 4 - Occurrence Materialization | 2/3 | 12min | 6min |
 
 **Recent Trend:**
-- Last 5 plans: 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min), 03.2-01 (3min), 04-02 (2min)
+- Last 5 plans: 03.1-01 (6min), 03.1-02 (2min), 03.2-01 (3min), 04-02 (2min), 04-01 (10min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -96,6 +96,9 @@ Recent decisions affecting current work:
 - [03.1-02]: 15-second shutdown timeout via context.WithTimeout for graceful drain
 - [03.2-01]: Debug route registered in main.go (not server.go) to avoid coupling API to partition infrastructure
 - [03.2-01]: nodeCounter adapter defined in main.go since it bridges cluster and partition packages
+- [04-01]: IsInDSTGap accepts wall-clock components (year/month/day/hour/min/sec) not time.Time -- Go time.Date normalizes gap times making time.Time-based detection impossible
+- [04-01]: Wall-clock interval arithmetic via UTC reference: extract components, add duration in UTC, reconstruct in target location to avoid DST interference
+- [04-01]: Cron DST gap recovery: detect days skipped by robfig/cron Schedule.Next(), infer target hour/minute from adjacent days, generate gap-adjusted occurrence at zone transition end
 - [04-02]: PartitionID added to Occurrence and Job domain structs to match DB schema partition_id column
 - [04-02]: Key generation functions (DedupeKey, JobIdempotencyKey) in separate keys.go for shared access
 - [04-02]: AdvanceCheckpointInTx returns error when RowsAffected is 0 (data integrity validation)
@@ -113,5 +116,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-23
-Stopped at: Completed 04-02-PLAN.md (Occurrence and job repository layer)
-Resume file: .planning/phases/04-occurrence-materialization/04-02-SUMMARY.md
+Stopped at: Completed 04-01-PLAN.md (Occurrence computation foundation) -- Plans 04-01 and 04-02 complete, 04-03 remaining
+Resume file: .planning/phases/04-occurrence-materialization/04-01-SUMMARY.md
