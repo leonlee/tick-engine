@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 3.1: Cross-Phase Integration Wiring
+**Current focus:** Phase 3.2: v1.0 Integration Polish
 
 ## Current Position
 
-Phase: 3.1 (Cross-Phase Integration Wiring)
-Plan: 2 of 2 in current phase
+Phase: 3.2 (v1.0 Integration Polish)
+Plan: 1 of 1 in current phase
 Status: Phase Complete
-Last activity: 2026-02-23 -- Completed 03.1-02-PLAN.md (Main.go startup and shutdown wiring)
+Last activity: 2026-02-23 -- Completed 03.2-01-PLAN.md (Debug endpoint wiring and config polish)
 
 Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 14
+- Total plans completed: 15
 - Average duration: 4min
-- Total execution time: 0.91 hours
+- Total execution time: 0.96 hours
 
 **By Phase:**
 
@@ -31,9 +31,10 @@ Progress: [██████████] 100%
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
 | 3 - Schedule Management API | 5/5 | 18min | 4min |
 | 3.1 - Cross-Phase Integration Wiring | 2/2 | 8min | 4min |
+| 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 
 **Recent Trend:**
-- Last 5 plans: 03-03 (2min), 03-04 (6min), 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min)
+- Last 5 plans: 03-04 (6min), 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min), 03.2-01 (3min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -92,6 +93,8 @@ Recent decisions affecting current work:
 - [03.1-02]: Bootstrap mode auto-detected from JoinAddr: empty JoinAddr sets NodeConfig.Bootstrap=true
 - [03.1-02]: Readiness flag on Dependencies struct (not global) -- testable and explicit
 - [03.1-02]: 15-second shutdown timeout via context.WithTimeout for graceful drain
+- [03.2-01]: Debug route registered in main.go (not server.go) to avoid coupling API to partition infrastructure
+- [03.2-01]: nodeCounter adapter defined in main.go since it bridges cluster and partition packages
 
 ### Pending Todos
 
@@ -106,5 +109,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-23
-Stopped at: Completed 03.1-02-PLAN.md (Main.go startup and shutdown wiring) -- Phase 3.1 complete
-Resume file: .planning/phases/03.1-cross-phase-integration-wiring/03.1-02-SUMMARY.md
+Stopped at: Completed 03.2-01-PLAN.md (Debug endpoint wiring and config polish) -- Phase 3.2 complete
+Resume file: .planning/phases/03.2-v1-integration-polish/03.2-01-SUMMARY.md
