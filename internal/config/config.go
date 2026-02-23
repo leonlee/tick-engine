@@ -46,7 +46,7 @@ type DBConfig struct {
 // LeaseConfig holds partition lease timing settings.
 type LeaseConfig struct {
 	TTL            time.Duration `koanf:"ttl"`              // Default: 30s
-	RenewInterval  time.Duration `koanf:"renew_interval"`   // Default: 10s
+	RenewInterval  time.Duration `koanf:"renew_interval"`   // Default: 5s
 	StaleThreshold time.Duration `koanf:"stale_threshold"`  // Default: 60s
 }
 
@@ -105,7 +105,9 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
-	cfg.applyDefaults()
+	if err := cfg.applyDefaults(); err != nil {
+		return nil, fmt.Errorf("apply defaults: %w", err)
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
@@ -137,7 +139,8 @@ func envCallback(s string) string {
 }
 
 // applyDefaults sets zero-value fields to their documented defaults.
-func (c *Config) applyDefaults() {
+// Returns an error if auto-generation of required values fails (e.g., hostname lookup).
+func (c *Config) applyDefaults() error {
 	// DB defaults
 	if c.DB.MaxConns == 0 {
 		c.DB.MaxConns = 25
@@ -212,6 +215,15 @@ func (c *Config) applyDefaults() {
 	if c.Cluster.StartupDelay == 0 {
 		c.Cluster.StartupDelay = 3 * time.Second
 	}
+	if c.Cluster.NodeID == "" {
+		hostname, err := os.Hostname()
+		if err != nil {
+			return fmt.Errorf("auto-generate node ID: %w", err)
+		}
+		c.Cluster.NodeID = hostname
+	}
+
+	return nil
 }
 
 // Validate checks all configuration invariants and returns a combined error

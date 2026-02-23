@@ -317,8 +317,8 @@ url = "postgres://localhost/db"
 	if cfg.Cluster.StartupDelay != 3*time.Second {
 		t.Errorf("Cluster.StartupDelay = %s, want default 3s", cfg.Cluster.StartupDelay)
 	}
-	if cfg.Cluster.NodeID != "" {
-		t.Errorf("Cluster.NodeID = %q, want empty (auto-generated at runtime)", cfg.Cluster.NodeID)
+	if cfg.Cluster.NodeID == "" {
+		t.Error("Cluster.NodeID should be auto-generated from hostname, got empty")
 	}
 	if cfg.Cluster.JoinAddr != "" {
 		t.Errorf("Cluster.JoinAddr = %q, want empty (bootstrap new cluster)", cfg.Cluster.JoinAddr)
@@ -609,4 +609,41 @@ func TestValidate_PowerOfTwo(t *testing.T) {
 			t.Errorf("isPowerOfTwo(%d) = %v, want %v", tt.n, got, tt.want)
 		}
 	}
+}
+
+func TestLoad_NodeIDAutoGeneration(t *testing.T) {
+	tomlContent := `
+[db]
+url = "postgres://localhost/db"
+`
+	t.Run("auto_generated", func(t *testing.T) {
+		path := writeTempTOML(t, tomlContent)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+
+		hostname, err := os.Hostname()
+		if err != nil {
+			t.Fatalf("os.Hostname: %v", err)
+		}
+
+		if cfg.Cluster.NodeID != hostname {
+			t.Errorf("Cluster.NodeID = %q, want %q (auto-generated hostname)", cfg.Cluster.NodeID, hostname)
+		}
+	})
+
+	t.Run("explicit_preserved", func(t *testing.T) {
+		path := writeTempTOML(t, tomlContent)
+		t.Setenv("TICK_CLUSTER_NODE_ID", "my-node-1")
+
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+
+		if cfg.Cluster.NodeID != "my-node-1" {
+			t.Errorf("Cluster.NodeID = %q, want my-node-1 (explicit)", cfg.Cluster.NodeID)
+		}
+	})
 }
