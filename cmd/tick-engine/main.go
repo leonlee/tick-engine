@@ -17,6 +17,11 @@ import (
 	"github.com/tickengine/tick-engine/internal/storage/postgres"
 )
 
+// nodeCounter adapts cluster.Node to the partition.MemberCounter interface.
+type nodeCounter struct{ node *cluster.Node }
+
+func (n *nodeCounter) MemberCount() int { return len(n.node.Members()) }
+
 func main() {
 	ctx := context.Background()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -28,7 +33,7 @@ func main() {
 		logger.Error("config load failed", "error", err)
 		os.Exit(1)
 	}
-	logger.Info("config loaded")
+	logger.Info("config loaded", "node_id", cfg.Cluster.NodeID)
 
 	// 2. Pools (do NOT defer Close -- shutdown is explicit and ordered)
 	pools, err := postgres.NewPools(ctx, cfg.DB)
@@ -90,6 +95,10 @@ func main() {
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
 	deps.Ready = ready
 	router := api.NewRouter(deps)
+
+	// Debug endpoint (outside /v1, no auth -- per CONTEXT.md: protect via network policy).
+	debugHandler := partition.DebugHandler(manager, bootstrapResult.Ring, &nodeCounter{node: bootstrapResult.Node})
+	router.Get("/debug/leases", debugHandler)
 	logger.Info("router ready")
 
 	// 7. HTTP server
