@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -29,6 +30,9 @@ type Dependencies struct {
 	AuditHandler    *handler.AuditHandler
 	QuotaHandler    *handler.QuotaHandler
 	BatchHandler    *handler.BatchHandler
+
+	// Readiness flag -- set to true after full initialization in main.go.
+	Ready *atomic.Bool
 }
 
 // NewDependencies creates the full dependency graph from a database connection pool.
@@ -95,6 +99,19 @@ func NewRouter(deps Dependencies) chi.Router {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"status": "ok"}) //nolint:errcheck
+	})
+
+	// Readiness probe endpoint (outside /v1, no tenant required).
+	// Returns 200 only after all components are initialized; 503 during startup.
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if deps.Ready != nil && deps.Ready.Load() {
+			w.WriteHeader(http.StatusOK)
+			json.NewEncoder(w).Encode(map[string]string{"status": "ready"}) //nolint:errcheck
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]string{"status": "not_ready"}) //nolint:errcheck
+		}
 	})
 
 	// Tenant-scoped API routes.

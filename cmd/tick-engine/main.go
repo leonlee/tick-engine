@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -85,7 +86,9 @@ func main() {
 	logger.Info("lease manager started")
 
 	// 6. API dependencies + router (general pool for repositories)
+	ready := &atomic.Bool{}
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
+	deps.Ready = ready
 	router := api.NewRouter(deps)
 	logger.Info("router ready")
 
@@ -107,6 +110,10 @@ func main() {
 	}()
 
 	logger.Info("http server listening", "addr", cfg.Server.Addr)
+
+	// Mark application as ready -- /ready now returns 200.
+	ready.Store(true)
+	logger.Info("application ready")
 
 	// 9. Wait for signal + graceful shutdown (CONTEXT.md locked order)
 	<-sigCh
