@@ -16,6 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Partition Lease Infrastructure** - Lease-based partition ownership with fencing tokens and split-brain prevention
 - [x] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging (completed 2026-02-22)
 - [x] **Phase 3.1: Cross-Phase Integration Wiring** - INSERTED — Wire partition_id into schedule creation, implement main.go startup, thread lease pool to LeaseStore (completed 2026-02-23)
+- [ ] **Phase 3.2: v1.0 Integration Polish** - INSERTED — Wire DebugHandler to HTTP mux, implement NodeID auto-generation, fix stale config comment (closes INT-DEBUG-01, INT-CONFIG-01)
 - [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
 - [ ] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
@@ -92,6 +93,20 @@ Plans:
 Plans:
 - [ ] 03.1-01-PLAN.md — Partition assignment wiring + pool isolation + config extensions
 - [ ] 03.1-02-PLAN.md — main.go startup/shutdown + readiness probe
+
+### Phase 3.2: v1.0 Integration Polish
+**Goal**: All non-critical integration gaps from the v1.0 milestone audit are closed — debug endpoint is accessible, NodeID auto-generates for multi-node, and stale documentation is corrected
+**Depends on**: Phase 3.1
+**Requirements**: EXEC-08 (polish — already satisfied)
+**Gap Closure**: Closes INT-DEBUG-01, INT-CONFIG-01 from v1.0-MILESTONE-AUDIT.md
+**Success Criteria** (what must be TRUE):
+  1. `GET /debug/leases` returns partition lease state (DebugHandler wired to HTTP mux)
+  2. `cfg.Cluster.NodeID` is auto-generated (e.g., hostname or UUID) when left empty, matching the documentation claim in config.go
+  3. `config.go` RenewInterval comment accurately reflects the 5s default (stale 10s comment fixed)
+**Plans**: 1 plan
+
+Plans:
+- [ ] 03.2-01-PLAN.md — Wire debug endpoint, implement NodeID auto-generation, fix stale comment
 
 ### Phase 4: Occurrence Materialization
 **Goal**: The scheduler loop reliably materializes occurrences from schedule definitions and creates jobs, correctly handling timezones, DST transitions, and misfires
@@ -188,9 +203,9 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 -> 2 -> 3 -> 3.1 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9
+Phases execute in numeric order: 1 -> 2 -> 3 -> 3.1 -> 3.2 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9
 Note: Phase 3 depends only on Phase 1 (not Phase 2), so Phases 2 and 3 could theoretically overlap.
-Phase 3.1 is an INSERTED gap closure phase that must complete before Phase 4.
+Phases 3.1 and 3.2 are INSERTED gap closure phases that must complete before Phase 4.
 Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 
 | Phase | Plans Complete | Status | Completed |
@@ -199,6 +214,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
 | 3. Schedule Management API | 0/? | Complete    | 2026-02-22 |
 | 3.1. Cross-Phase Integration Wiring | 1/2 | Complete    | 2026-02-23 |
+| 3.2. v1.0 Integration Polish | 0/1 | Not started | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |
 | 5. Job Execution | 0/? | Not started | - |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |

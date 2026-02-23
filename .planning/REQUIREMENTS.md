@@ -114,7 +114,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-05 | Phase 7 | Pending |
 | EXEC-06 | Phase 4 | Pending |
 | EXEC-07 | Phase 5 | Pending |
-| EXEC-08 | Phase 2 (+3.1 wiring) | Complete |
+| EXEC-08 | Phase 2 (+3.1 wiring, +3.2 polish) | Complete |
 | DEPS-01 | Phase 8 | Pending |
 | DEPS-02 | Phase 3 | Complete |
 | TENT-01 | Phase 3 | Complete |
