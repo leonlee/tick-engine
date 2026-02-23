@@ -14,6 +14,8 @@ import (
 	"github.com/tickengine/tick-engine/internal/cluster"
 	"github.com/tickengine/tick-engine/internal/config"
 	"github.com/tickengine/tick-engine/internal/partition"
+	"github.com/tickengine/tick-engine/internal/repository"
+	"github.com/tickengine/tick-engine/internal/scheduler"
 	"github.com/tickengine/tick-engine/internal/storage/postgres"
 )
 
@@ -101,6 +103,23 @@ func main() {
 	router.Get("/debug/leases", debugHandler)
 	logger.Info("router ready")
 
+	// 6.5 Materializer (data plane -- processes owned partitions)
+	occRepo := repository.NewOccurrenceRepository(pools.General)
+	jobRepo := repository.NewJobRepository(pools.General)
+	materializer := scheduler.NewMaterializer(scheduler.MaterializerConfig{
+		TickSize:         cfg.Scheduler.TickSize,
+		BatchSize:        cfg.Scheduler.BatchSize,
+		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
+		MaxCatchupWindow: 24 * time.Hour,
+	}, manager, occRepo, occRepo, jobRepo, pools.General, logger)
+
+	go func() {
+		if err := materializer.Run(ctx); err != nil && err != context.Canceled {
+			logger.Error("materializer error", "error", err)
+		}
+	}()
+	logger.Info("materializer started")
+
 	// 7. HTTP server
 	srv := &http.Server{
 		Addr:    cfg.Server.Addr,
@@ -131,11 +150,14 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Shutdown order: HTTP server -> lease manager -> Raft node -> pools
+	// Shutdown order: HTTP server -> Materializer -> Lease manager -> Raft node -> pools
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "error", err)
 	}
 	logger.Info("http server stopped")
+
+	materializer.Stop()
+	logger.Info("materializer stopped")
 
 	if err := manager.Stop(shutdownCtx); err != nil {
 		logger.Error("lease manager stop error", "error", err)
