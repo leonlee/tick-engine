@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 3.2: v1.0 Integration Polish
+**Current focus:** Phase 04: Occurrence Materialization
 
 ## Current Position
 
-Phase: 3.2 (v1.0 Integration Polish)
-Plan: 1 of 1 in current phase
-Status: Phase Complete
-Last activity: 2026-02-23 -- Completed 03.2-01-PLAN.md (Debug endpoint wiring and config polish)
+Phase: 04 (Occurrence Materialization)
+Plan: 2 of 3 in current phase
+Status: In Progress
+Last activity: 2026-02-23 -- Completed 04-02-PLAN.md (Occurrence and job repository layer)
 
-Progress: [██████████] 100%
+Progress: [██████░░░░] 33%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 15
+- Total plans completed: 16
 - Average duration: 4min
-- Total execution time: 0.96 hours
+- Total execution time: 0.99 hours
 
 **By Phase:**
 
@@ -32,9 +32,10 @@ Progress: [██████████] 100%
 | 3 - Schedule Management API | 5/5 | 18min | 4min |
 | 3.1 - Cross-Phase Integration Wiring | 2/2 | 8min | 4min |
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
+| 4 - Occurrence Materialization | 1/3 | 2min | 2min |
 
 **Recent Trend:**
-- Last 5 plans: 03-04 (6min), 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min), 03.2-01 (3min)
+- Last 5 plans: 03-05 (6min), 03.1-01 (6min), 03.1-02 (2min), 03.2-01 (3min), 04-02 (2min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -95,6 +96,9 @@ Recent decisions affecting current work:
 - [03.1-02]: 15-second shutdown timeout via context.WithTimeout for graceful drain
 - [03.2-01]: Debug route registered in main.go (not server.go) to avoid coupling API to partition infrastructure
 - [03.2-01]: nodeCounter adapter defined in main.go since it bridges cluster and partition packages
+- [04-02]: PartitionID added to Occurrence and Job domain structs to match DB schema partition_id column
+- [04-02]: Key generation functions (DedupeKey, JobIdempotencyKey) in separate keys.go for shared access
+- [04-02]: AdvanceCheckpointInTx returns error when RowsAffected is 0 (data integrity validation)
 
 ### Pending Todos
 
@@ -109,5 +113,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-23
-Stopped at: Completed 03.2-01-PLAN.md (Debug endpoint wiring and config polish) -- Phase 3.2 complete
-Resume file: .planning/phases/03.2-v1-integration-polish/03.2-01-SUMMARY.md
+Stopped at: Completed 04-02-PLAN.md (Occurrence and job repository layer)
+Resume file: .planning/phases/04-occurrence-materialization/04-02-SUMMARY.md

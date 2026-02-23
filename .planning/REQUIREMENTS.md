@@ -24,7 +24,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [ ] **EXEC-03**: Failed tasks retry with configurable backoff, max attempts, jitter, and retry window
 - [ ] **EXEC-04**: System enforces per-task timeout and marks stuck tasks as failed
 - [ ] **EXEC-05**: Scheduler pushes best-effort hints via WebSocket; executors claim jobs from DB authoritatively
-- [ ] **EXEC-06**: Every job carries a framework-generated idempotency key for exactly-once effects
+- [x] **EXEC-06**: Every job carries a framework-generated idempotency key for exactly-once effects
 - [ ] **EXEC-07**: Jobs exhausting all retries move to a dead-letter queue for inspection and replay
 - [x] **EXEC-08**: Work is partitioned by hash(tenant_id, key); partitions owned via lease; adding nodes rebalances
 
@@ -112,7 +112,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-03 | Phase 5 | Pending |
 | EXEC-04 | Phase 5 | Pending |
 | EXEC-05 | Phase 7 | Pending |
-| EXEC-06 | Phase 4 | Pending |
+| EXEC-06 | Phase 4 | Complete |
 | EXEC-07 | Phase 5 | Pending |
 | EXEC-08 | Phase 2 (+3.1 wiring, +3.2 polish) | Complete |
 | DEPS-01 | Phase 8 | Pending |
