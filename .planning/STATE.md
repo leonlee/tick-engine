@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 3: Schedule Management API
+**Current focus:** Phase 3.1: Cross-Phase Integration Wiring
 
 ## Current Position
 
-Phase: 3 of 9 (Schedule Management API)
-Plan: 5 of 5 in current phase
-Status: Phase Complete
-Last activity: 2026-02-22 -- Completed 03-05-PLAN.md (HTTP handlers and route wiring)
+Phase: 3.1 (Cross-Phase Integration Wiring)
+Plan: 1 of 2 in current phase
+Status: In Progress
+Last activity: 2026-02-23 -- Completed 03.1-01-PLAN.md (Partition assignment and config wiring)
 
-Progress: [██████████] 100%
+Progress: [█████-----] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 12
+- Total plans completed: 13
 - Average duration: 4min
-- Total execution time: 0.78 hours
+- Total execution time: 0.88 hours
 
 **By Phase:**
 
@@ -30,9 +30,10 @@ Progress: [██████████] 100%
 | 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
 | 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
 | 3 - Schedule Management API | 5/5 | 18min | 4min |
+| 3.1 - Cross-Phase Integration Wiring | 1/2 | 6min | 6min |
 
 **Recent Trend:**
-- Last 5 plans: 03-01 (2min), 03-02 (2min), 03-03 (2min), 03-04 (6min), 03-05 (6min)
+- Last 5 plans: 03-02 (2min), 03-03 (2min), 03-04 (6min), 03-05 (6min), 03.1-01 (6min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -85,6 +86,9 @@ Recent decisions affecting current work:
 - [03-05]: GetQuotaInfoReadOnly on QuotaService manages its own transaction for read-only handler use
 - [03-05]: BatchCreate/BatchDelete on ScheduleService for transactional all-or-nothing batch operations
 - [03-05]: Centralized writeServiceError in handler package maps all error types to HTTP status codes
+- [03.1-01]: AssignPartition returns error on invalid partition count (validation per CONTEXT.md locked decision)
+- [03.1-01]: NewDependencies keeps *pgxpool.Pool parameter (not *postgres.Pools) -- API layer unaware of pool separation
+- [03.1-01]: PartitionID set on both ScheduleDefinition and ScheduleState in all 4 creation paths
 
 ### Pending Todos
 
@@ -98,6 +102,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-02-22
-Stopped at: Completed 03-05-PLAN.md (HTTP handlers and route wiring -- Phase 3 complete)
-Resume file: .planning/phases/03-schedule-management-api/03-05-SUMMARY.md
+Last session: 2026-02-23
+Stopped at: Completed 03.1-01-PLAN.md (Partition assignment and config wiring)
+Resume file: .planning/phases/03.1-cross-phase-integration-wiring/03.1-01-SUMMARY.md

@@ -198,7 +198,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
 | 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
 | 3. Schedule Management API | 0/? | Complete    | 2026-02-22 |
-| 3.1. Cross-Phase Integration Wiring | 0/? | Not started | - |
+| 3.1. Cross-Phase Integration Wiring | 1/2 | In Progress | - |
 | 4. Occurrence Materialization | 0/? | Not started | - |
 | 5. Job Execution | 0/? | Not started | - |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |
