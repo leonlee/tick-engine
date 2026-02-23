@@ -87,10 +87,11 @@ Plans:
   1. `service.CreateCronSchedule` (and other schedule creation paths) call `partition.PartitionID(tenantID, key)` and persist the result — schedules are distributed across partitions, not all on partition 0
   2. `cmd/tick-engine/main.go` wires the full startup sequence: config → pools → migrations → partition bootstrap → lease manager → API dependencies → router → HTTP server
   3. `api.NewDependencies` (or equivalent wiring) passes the dedicated lease pool from `postgres.Pools.Lease` to `partition.LeaseStore`, not the general pool
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 03.1-01: TBD
+- [ ] 03.1-01-PLAN.md — Partition assignment wiring + pool isolation + config extensions
+- [ ] 03.1-02-PLAN.md — main.go startup/shutdown + readiness probe
 
 ### Phase 4: Occurrence Materialization
 **Goal**: The scheduler loop reliably materializes occurrences from schedule definitions and creates jobs, correctly handling timezones, DST transitions, and misfires
