@@ -1,23 +1,21 @@
 ---
 phase: 05-job-execution
-verified: 2026-02-24T12:00:00Z
-status: gaps_found
-score: 11/12 must-haves verified
-gaps:
-  - truth: "Recovery scan finds stale running jobs and orphaned queued jobs on newly-acquired partitions"
-    status: partial
-    reason: "Recovery re-dispatch uses job.PartitionKey as a proxy for handler_ref (fallback noted in code comment). domain.Job has no HandlerRef field and ClaimQueuedJobs does not select the handler_ref DB column. Re-dispatched jobs will always fail with 'no handler registered' unless the PartitionKey happens to equal the handlerRef string."
-    artifacts:
-      - path: "internal/dispatch/recovery.go"
-        issue: "Line 187: HandlerRef: job.PartitionKey -- comment says 'handler_ref would be looked up from schedule in production', meaning the field is currently wrong"
-      - path: "internal/domain/job.go"
-        issue: "domain.Job struct has no HandlerRef field; handler_ref DB column added in migration but not projected onto domain type"
-      - path: "internal/repository/job.go"
-        issue: "ClaimQueuedJobs RETURNING clause does not include handler_ref column (line 116-119)"
-    missing:
-      - "Add HandlerRef string field to domain.Job struct"
-      - "Add handler_ref to ClaimQueuedJobs RETURNING clause and scanJobRow scanner"
-      - "Update recovery.go to use job.HandlerRef instead of job.PartitionKey"
+verified: 2026-02-24T13:25:30Z
+status: human_needed
+score: 12/12 must-haves verified
+re_verification:
+  previous_status: gaps_found
+  previous_score: 11/12
+  gaps_closed:
+    - "Recovery scanner re-dispatches queued jobs with the correct handler_ref from the DB (job.HandlerRef), not the proxy job.PartitionKey"
+    - "domain.Job.HandlerRef field added between PartitionKey and State"
+    - "ClaimQueuedJobs RETURNING clause includes handler_ref; scanJobRow scans it into job.HandlerRef"
+    - "FindStaleRunningJobs SELECT includes handler_ref"
+    - "InsertInTx writes handler_ref to jobs table at creation"
+    - "Workaround comment removed from recovery.go line 187"
+    - "TestRecoveryScanner_ReDispatchesQueuedJobs updated to register handlers by HandlerRef not PartitionKey"
+  gaps_remaining: []
+  regressions: []
 human_verification:
   - test: "Confirm end-to-end job execution with a real registered handler"
     expected: "Materializer creates job, dispatcher routes to handler, run record inserted, job transitions to succeeded"
@@ -25,14 +23,17 @@ human_verification:
   - test: "Confirm dead-letter replay creates a new job and the new job can be dispatched"
     expected: "POST /v1/dead-letters/{id}/replay returns 201 with new job; new job reaches handler"
     why_human: "Requires live HTTP server + database"
+  - test: "Confirm recovery re-dispatch works end-to-end after a node failure simulation"
+    expected: "Queued jobs from dead partition are claimed by recovery scanner; dispatched with correct handlerRef; handlers execute and jobs transition to succeeded"
+    why_human: "Requires live database, registered handlers, and simulated node partition acquisition"
 ---
 
 # Phase 5: Job Execution Verification Report
 
 **Phase Goal:** Jobs are claimed and executed by distributed workers with at-least-once delivery, configurable retries, timeout enforcement, and dead-letter handling
-**Verified:** 2026-02-24T12:00:00Z
-**Status:** gaps_found
-**Re-verification:** No — initial verification
+**Verified:** 2026-02-24T13:25:30Z
+**Status:** human_needed
+**Re-verification:** Yes — after gap closure (plan 05-05)
 
 ## Goal Achievement
 
@@ -51,9 +52,9 @@ human_verification:
 | 9 | Dispatcher routes jobs to registered handlers by handlerRef, failing immediately if no handler is registered | VERIFIED | `Dispatch()` does handler registry lookup first; `failJobNoHandler()` transitions job to failed -> dead_lettered synchronously. Test `TestDispatch_NoHandler` passes. |
 | 10 | Automatic heartbeats are sent while handler runs; handler receives context cancelled on timeout | VERIFIED | `heartbeatLoop` goroutine sends `UpdateHeartbeat` on ticker. `context.WithTimeout` cancels on deadline. `TestDispatch_Timeout` and `TestDispatch_Success` (heartbeat count check) pass. |
 | 11 | On handler failure, Dispatcher evaluates retry policy: retry-eligible jobs go back to queued, exhausted jobs are dead-lettered | VERIFIED | `processResult` calls `ShouldRetry` then routes to `handleRetry` or `handleDeadLetter`. Tests for retry, exhausted, fail_fast, dead_letter_only all pass. |
-| 12 | Recovery scan finds stale running jobs and orphaned queued jobs on newly-acquired partitions | PARTIAL | `RecoveryScanner.ScanPartitions` correctly finds stale jobs and timeouts them. Re-dispatch of queued jobs is BROKEN: uses `job.PartitionKey` as `HandlerRef` instead of the actual `handler_ref` value (domain.Job lacks the field). |
+| 12 | Recovery scan finds stale running jobs and orphaned queued jobs on newly-acquired partitions | VERIFIED | `RecoveryScanner.ScanPartitions` correctly finds stale jobs and times them out. Re-dispatch now uses `job.HandlerRef` (from DB via `ClaimQueuedJobs` -> `scanJobRow`). `TestRecoveryScanner_ReDispatchesQueuedJobs` passes: handlers registered by HandlerRef string ("test-handler-1", "test-handler-2"), jobs dispatched and completed successfully. |
 
-**Score:** 11/12 truths verified
+**Score:** 12/12 truths verified
 
 ### Required Artifacts
 
@@ -64,12 +65,13 @@ human_verification:
 | `internal/dispatch/context.go` | JobContext with ExtendTimeout | VERIFIED | Exports JobContext, NewJobContext, ExtendTimeout |
 | `internal/dispatch/retry.go` | RetryPolicy, ParseRetryPolicy, DefaultRetryPolicy, ComputeRetryDelay, ShouldRetry | VERIFIED | All 5 exports present; uses encoding/json and math/rand/v2 |
 | `internal/dispatch/retry_test.go` | TDD tests covering all failure modes, backoff, retry window | VERIFIED | 341 lines, 4 test functions with table-driven subtests (20+ cases) |
-| `internal/repository/job.go` | Extended with ClaimQueuedJobs, CompleteJob, FailJob, RetryJob, TimeoutJob, DeadLetterJob, UpdateHeartbeat, CountRunningForTenant, FindStaleRunningJobs | VERIFIED | All 9 methods on interface and implementation |
+| `internal/repository/job.go` | Extended with ClaimQueuedJobs, CompleteJob, FailJob, RetryJob, TimeoutJob, DeadLetterJob, UpdateHeartbeat, CountRunningForTenant, FindStaleRunningJobs; handler_ref in all SQL paths | VERIFIED | All 9 methods present; handler_ref in INSERT (InsertInTx), RETURNING (ClaimQueuedJobs), SELECT (FindStaleRunningJobs), and scanJobRow scan |
 | `internal/repository/run.go` | RunRepository with InsertRun, CompleteRun, FailRun, ListByJobID | VERIFIED | All 4 methods with correct INSERT INTO runs |
 | `internal/repository/dead_letter.go` | DeadLetterRepository with InsertInTx, GetByID, ListForTenant, ReplayInTx, DeleteExpired | VERIFIED | All 5 methods; ReplayInTx uses INSERT INTO jobs with fresh idempotency key |
 | `internal/dispatch/dispatcher.go` | Core Dispatcher with Register, Dispatch, Start, Stop, handler registry, heartbeat, retry, dead-letter | VERIFIED | All methods present; goroutine-per-job with semaphore, sync.Map for active jobs |
-| `internal/dispatch/dispatcher_test.go` | Unit tests: success, no-handler, retry, exhausted, fail-fast, dead-letter-only, timeout, panic, concurrency limit, recovery scanner | VERIFIED | 927 lines, 17 tests — all pass |
-| `internal/dispatch/recovery.go` | RecoveryScanner with ScanPartitions, RunPeriodic | PARTIAL | ScanPartitions correctly fails stale jobs; re-dispatch is broken (uses PartitionKey as HandlerRef proxy) |
+| `internal/dispatch/dispatcher_test.go` | Unit tests: success, no-handler, retry, exhausted, fail-fast, dead-letter-only, timeout, panic, concurrency limit, recovery scanner | VERIFIED | 17 tests — all pass; recovery test updated to use HandlerRef not PartitionKey |
+| `internal/dispatch/recovery.go` | RecoveryScanner with ScanPartitions, RunPeriodic; re-dispatch uses job.HandlerRef | VERIFIED | ScanPartitions correctly fails stale jobs; re-dispatch uses `job.HandlerRef` at line 187; no proxy comment or PartitionKey fallback remains |
+| `internal/domain/job.go` | Job struct with HandlerRef field between PartitionKey and State | VERIFIED | `HandlerRef string` field at line 40 with comment "Denormalized from schedule_definitions for Dispatcher routing" |
 | `internal/service/dead_letter.go` | DeadLetterService with GetByID, List, Replay, BulkReplay | VERIFIED | All 4 methods; Replay generates fresh idempotency key; BulkReplay uses per-entry transactions |
 | `internal/api/handler/dead_letter.go` | HTTP handlers: GET /v1/dead-letters, GET /v1/dead-letters/{id}, POST /v1/dead-letters/{id}/replay, POST /v1/dead-letters/replay | VERIFIED | All 4 endpoints present; delegates to DeadLetterService |
 | `internal/scheduler/materializer.go` | Updated with Dispatcher handoff after job creation | VERIFIED | `dispatcher.Dispatch` called after `tx.Commit` (line 302), nil-safe |
@@ -86,32 +88,33 @@ human_verification:
 | `internal/dispatch/dispatcher.go` | `internal/dispatch/retry.go` | `ShouldRetry` called on handler failure | WIRED | `ShouldRetry(policy, attempt, ...)` on line 425 |
 | `internal/dispatch/dispatcher.go` | `internal/repository/job.go` | Repository methods for state transitions and heartbeat | WIRED | `CompleteJob`, `FailJob`, `RetryJob`, `DeadLetterJob`, `UpdateHeartbeat` all called |
 | `internal/dispatch/recovery.go` | `internal/repository/job.go` | FindStaleRunningJobs and ClaimQueuedJobs for recovery | WIRED | Both called at lines 98 and 170 |
+| `internal/dispatch/recovery.go` | `domain.Job.HandlerRef` | Re-dispatch uses HandlerRef from claimed job | WIRED | Line 187: `HandlerRef: job.HandlerRef` — proxy removed; field populated from DB via scanJobRow |
+| `internal/repository/job.go` | `domain.Job.HandlerRef` | scanJobRow scans handler_ref into job.HandlerRef | WIRED | `&job.HandlerRef` in rows.Scan at line 312; column order comment updated |
+| `internal/repository/job.go` | `jobs.handler_ref` column | InsertInTx writes handler_ref at job creation | WIRED | `job.HandlerRef` as `$8` parameter in INSERT at line 84 |
 | `internal/repository/dead_letter.go` | `internal/repository/job.go` | ReplayInTx inserts new job with INSERT INTO jobs | WIRED | INSERT INTO jobs at line 198 |
 | `internal/repository/run.go` | `runs` table | Execution attempt tracking via INSERT INTO runs | WIRED | `INSERT INTO runs` at line 45 |
 | `internal/scheduler/materializer.go` | `internal/dispatch/dispatcher.go` | Materializer calls Dispatcher.Dispatch after job insert | WIRED | `m.dispatcher.Dispatch(ctx, job, def.HandlerRef, def.RetryConfig)` after `tx.Commit` |
 | `cmd/tick-engine/main.go` | `internal/dispatch/dispatcher.go` | main.go creates and wires Dispatcher | WIRED | `dispatch.NewDispatcher(...)` at line 119 |
 | `internal/api/handler/dead_letter.go` | `internal/service/dead_letter.go` | HTTP handlers delegate to dead-letter service | WIRED | `h.service.List`, `h.service.GetByID`, `h.service.Replay`, `h.service.BulkReplay` |
-| `internal/dispatch/recovery.go` | `domain.Job.HandlerRef` | Re-dispatch uses HandlerRef from claimed job | NOT WIRED | Uses `job.PartitionKey` as proxy; domain.Job has no HandlerRef field; handler_ref DB column not projected |
 
 ### Requirements Coverage
 
 | Requirement | Source Plan | Description | Status | Evidence |
 |-------------|------------|-------------|--------|----------|
-| EXEC-01 | 05-02, 05-03 | System guarantees at-least-once delivery for all scheduled jobs | SATISFIED | ClaimQueuedJobs with FOR UPDATE SKIP LOCKED; RecoveryScanner re-dispatches orphaned jobs; Materializer handoff after commit |
+| EXEC-01 | 05-02, 05-03, 05-05 | System guarantees at-least-once delivery for all scheduled jobs | SATISFIED | ClaimQueuedJobs with FOR UPDATE SKIP LOCKED; RecoveryScanner re-dispatches orphaned jobs with correct HandlerRef; Materializer handoff after commit |
 | EXEC-02 | 05-03, 05-04 | Tasks execute across a pool of distributed workers | SATISFIED | Dispatcher with handler registry; goroutine-per-job; wired in main.go; recovery scanner handles partition failover |
 | EXEC-03 | 05-01 | Failed tasks retry with configurable backoff, max attempts, jitter, and retry window | SATISFIED | RetryPolicy JSONB parsing; ComputeRetryDelay with full jitter; ShouldRetry with retry window; all tested |
 | EXEC-04 | 05-01, 05-03 | System enforces per-task timeout and marks stuck tasks as failed | SATISFIED | context.WithTimeout enforces deadline; timeout tested; RecoveryScanner fails stale running jobs via TimeoutJob |
 | EXEC-07 | 05-02, 05-03, 05-04 | Jobs exhausting all retries move to a dead-letter queue for inspection and replay | SATISFIED | DeadLetterRepository.InsertInTx; handleDeadLetter with full history metadata; GET/POST /v1/dead-letters endpoints; DeadLetterService.Replay creates fresh job |
 | FAIL-01 | 05-02, 05-03 | Failed jobs automatically retry per their configured retry policy | SATISFIED | handleRetry transitions failed -> queued with retryAt; RetryJob updates scheduled_time; tested |
-| FAIL-03 | 05-03, 05-04 | System self-heals on node loss by redistributing partitions and reconciling work | PARTIAL | Stale job detection and timeout: satisfied. Queued job re-dispatch: broken (wrong HandlerRef used) |
+| FAIL-03 | 05-03, 05-04, 05-05 | System self-heals on node loss by redistributing partitions and reconciling work | SATISFIED | Stale job detection and timeout working; queued job re-dispatch now uses job.HandlerRef from DB; TestRecoveryScanner_ReDispatchesQueuedJobs passes with real handler routing |
 | FAIL-05 | 05-01 | Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter | SATISFIED | Three FailureModes in RetryPolicy; ShouldRetry checks mode first; all three modes tested |
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| `internal/dispatch/recovery.go` | 187 | `HandlerRef: job.PartitionKey` with comment "handler_ref would be looked up from schedule in production" | WARNING | Recovery re-dispatch will fail for all jobs since the registered handler key won't match PartitionKey (unless they coincidentally match) |
-| `internal/domain/job.go` | n/a | Missing `HandlerRef` field despite `handler_ref` DB column being added in migration | WARNING | handler_ref column is orphaned — written at claim time but never read back into domain type |
+| None | - | - | - | All previously identified anti-patterns have been resolved |
 
 ### Human Verification Required
 
@@ -127,22 +130,25 @@ human_verification:
 **Expected:** New job created with fresh idempotency key in queued state; original dead-letter entry updated.
 **Why human:** Requires live HTTP server + database + registered handler.
 
+#### 3. Recovery Re-Dispatch End-to-End
+
+**Test:** Start two nodes, register handlers on both, let node A create jobs (queued in its partitions), kill node A, let node B acquire A's partitions and run the recovery scanner.
+**Expected:** Recovery scanner claims queued jobs from A's partitions, dispatches with correct HandlerRef, jobs execute and reach succeeded state on node B.
+**Why human:** Requires live database, multi-node setup, partition lease acquisition simulation, and registered handlers; cannot verify actual cross-node failover programmatically.
+
 ### Gaps Summary
 
-**1 gap blocking full goal achievement:**
+**No gaps remain.** All 12 observable truths are verified. The single gap from the initial verification (recovery re-dispatch using `job.PartitionKey` as a proxy for `HandlerRef`) is fully closed by plan 05-05:
 
-**Recovery re-dispatch uses wrong HandlerRef.** The `handler_ref` DB column was added to the `jobs` table in the migration (Plan 01) and the `handler_ref` value is correctly stored when jobs are created by the Materializer (via the `jobs.handler_ref` column). However:
-- `domain.Job` struct has no `HandlerRef` field
-- `ClaimQueuedJobs` does not include `handler_ref` in its RETURNING clause
-- `recovery.go` falls back to `job.PartitionKey` as a proxy, explicitly noted as wrong in a code comment
+- `domain.Job.HandlerRef string` field added at line 40
+- `handler_ref` included in `InsertInTx` INSERT, `ClaimQueuedJobs` RETURNING, `FindStaleRunningJobs` SELECT, and `scanJobRow` scan
+- `recovery.go` line 187 uses `job.HandlerRef` — proxy and workaround comment removed
+- `TestRecoveryScanner_ReDispatchesQueuedJobs` verifies handlers are resolved by `HandlerRef` ("test-handler-1", "test-handler-2"), not `PartitionKey`
+- All 7 test packages pass; `go build ./...` clean
 
-The consequence: when the recovery scanner re-dispatches queued jobs from a dead node's partitions (the FAIL-03 use case), every job will receive `Dispatch` with the wrong handlerRef. The Dispatcher will find no registered handler and will immediately dead-letter the job. This defeats the purpose of recovery re-dispatch.
-
-**Fix required:** Add `HandlerRef string` to `domain.Job`, add `handler_ref` to `ClaimQueuedJobs` RETURNING clause and `scanJobRow`, and update `recovery.go` to use `job.HandlerRef`.
-
-This is scoped and mechanical — the infrastructure (DB column, migration, Dispatcher routing) is all correct. Only the data flow from DB through domain type into the recovery re-dispatch is broken.
+The phase goal is achieved in code. Three human verification items remain that require a live database and running service to confirm end-to-end runtime behavior.
 
 ---
 
-_Verified: 2026-02-24T12:00:00Z_
+_Verified: 2026-02-24T13:25:30Z_
 _Verifier: Claude (gsd-verifier)_
