@@ -2,7 +2,7 @@
 
 ## What This Is
 
-A distributed scheduling system built in Go that supports dynamic high-volume scheduled tasks (e.g., order cancellations) and cron-like jobs with DAG-style dependencies. It runs as a standalone service with embedded executors connected via persistent WebSocket connections. Designed to replace existing internal schedulers (Quartz, cron, etc.) with a horizontally scalable, multi-tenant solution targeting ~1000 QPS per node.
+A distributed scheduling system built in Go that supports cron, one-time, and interval schedules with multi-tenant isolation, partition-based leasing, at-least-once job execution with configurable retries, and dead-letter handling. Runs as a standalone service with PostgreSQL as the durable store.
 
 ## Core Value
 
@@ -12,30 +12,32 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 
 ### Validated
 
-(None yet — ship to validate)
+- ✓ Multi-tenant scheduling with full tenant isolation, quotas, and resource policies — v1.0
+- ✓ One-time, cron, and interval schedule types with timezone support — v1.0
+- ✓ Horizontal scale-out via partition-based leasing with heartbeats and fencing tokens — v1.0
+- ✓ Per-task configurable failure policies (retry with backoff, fail fast, dead-letter) — v1.0
+- ✓ Idempotent occurrence materialization and job execution via dedupe keys — v1.0
+- ✓ Misfire policies: skip, fire_now, catch_up, next_only, clamp — with grace window — v1.0
+- ✓ Audit log for schedule changes and manual interventions — v1.0
+- ✓ Optimistic version checks on schedule updates, compare-and-swap on job state transitions — v1.0
+- ✓ PostgreSQL as durable store — v1.0
+- ✓ DAG cycle detection at schedule definition time — v1.0
+- ✓ Dead-letter queue with inspection and replay — v1.0
 
 ### Active
 
-- [ ] Multi-tenant scheduling with full tenant isolation, quotas, and resource policies
-- [ ] One-time, cron, and interval schedule types with timezone support
-- [ ] DAG-style job dependencies with all/any/threshold resolution and timeout policies
 - [ ] Two-tier time wheel: per-partition memory wheel (1-second tick) + DB minute-buckets (source of truth)
 - [ ] Tunable promotion window per node for memory wheel lookahead
-- [ ] Horizontal scale-out via partition-based leasing with heartbeats and fencing tokens
 - [ ] DB reload + reconcile on partition rebalance (rebuild wheel from DB, reconcile in-flight jobs)
 - [ ] WebSocket persistent connections between scheduler service and embedded executors
 - [ ] Push-hint / pull-claim dispatch pattern (hints are best-effort, DB lease is authoritative)
-- [ ] Per-task configurable failure policies (retry with backoff, fail fast, dead-letter)
-- [ ] Idempotent occurrence materialization and job execution via dedupe keys
-- [ ] Misfire policies: skip, fire_now, catch_up, next_only, clamp — with grace window
+- [ ] DAG-style job dependencies with runtime resolution (all/any/threshold)
 - [ ] Backpressure handling with tenant quotas and saturation overrides
 - [ ] Control plane commands via push channel (pause/resume, drain, rebalance, throttle)
 - [ ] Observability: due lag, job latency, retry rates, misfire counts, lease churn metrics
-- [ ] Tracing: schedule → occurrence → job → run chain
-- [ ] Audit log for schedule changes and manual interventions
-- [ ] Optimistic version checks on schedule updates, compare-and-swap on job state transitions
+- [ ] Structured logging with correlation fields (tenant_id, schedule_id, job_id, run_id)
+- [ ] Job/run history API with filtering
 - [ ] Data retention with TTL for completed runs/jobs and dead-letter archival
-- [ ] PostgreSQL as durable store
 
 ### Out of Scope
 
@@ -44,27 +46,32 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 - Sub-second tick precision — 1-second granularity is the design target
 - Mobile or browser client — this is infrastructure, not user-facing
 - Workflow orchestration beyond DAG dependencies — this is a scheduler, not Temporal/Airflow
+- Container/pod-per-task execution — embedded executors via WebSocket
+- Built-in dashboarding UI — export to Prometheus/Grafana
+- Schema-per-tenant isolation — logical isolation via tenant_id column is sufficient
+- Calendar-based scheduling (business days, holidays) — can be layered via custom trigger types
 
 ## Context
 
-The project has a comprehensive design document (`concepts.md`) covering core objects, schema definitions, operational semantics, state machines, failure modes, and implementation guidance. This serves as the authoritative specification for v1 implementation.
+Shipped v1.0 with 17,800 LOC Go across 195 files.
+Tech stack: Go, PostgreSQL (pgx/pgxpool), chi router, Raft (hashicorp/raft), goose migrations, koanf config.
 
-The architecture splits into three service roles:
+Architecture:
 - **Manager node:** CRUD, validation, versioning, DAG checks, quota enforcement
-- **Scheduler node:** Occurrence materialization loop, time wheel management, job dispatch
-- **Executor (embedded):** Pull jobs via WebSocket, execute handlers, report results
+- **Scheduler node:** Occurrence materialization loop, job dispatch via DB polling
+- **Executor (embedded):** Pull jobs from DB via SELECT FOR UPDATE SKIP LOCKED
 
-Key architectural decisions from the concepts doc:
-- Partition by `hash(tenant_id, schedule_id)` or `hash(tenant_id, partition_key)`
-- Lease-based partition ownership with TTL, renewal, and fencing tokens
-- Dependency resolver co-located with scheduler workers or standalone
-- DB is always source of truth; memory wheel is a performance cache
+Key observations from v1.0:
+- Correctness-first approach (DB-only dispatch) validated — all 23 requirements satisfied
+- Recovery path uses default retry policy (tech debt for v1.1)
+- 3 inserted gap-closure phases (3.1, 3.2, 5.1) demonstrate the audit-driven development loop
+- All 10 integration gaps from milestone audit closed before shipping
 
 ## Constraints
 
 - **Language:** Go — chosen for concurrency primitives and infrastructure ecosystem fit
 - **Storage:** PostgreSQL — relational DB for durability, querying, and transactional guarantees
-- **Transport:** WebSocket — persistent connections between service and executors
+- **Transport:** WebSocket — persistent connections between service and executors (Phase 7)
 - **Throughput:** ~1000 QPS per node with horizontal scale-out
 - **Tick Resolution:** 1-second granularity for the memory time wheel
 - **Delivery:** At-least-once; exactly-once effects via idempotent handlers
@@ -73,15 +80,22 @@ Key architectural decisions from the concepts doc:
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| Go as implementation language | Strong concurrency, infra ecosystem, performance | — Pending |
-| PostgreSQL over pluggable storage | Simplicity, ACID transactions, avoid abstraction cost | — Pending |
-| WebSocket over gRPC | Simpler, HTTP-compatible, sufficient for push-hint pattern | — Pending |
-| Two-tier time wheel (memory + DB) | Balances performance with simplicity, avoids Redis dependency | — Pending |
-| Per-partition wheels (not per-node) | Clean ownership isolation, simpler rebalance reasoning | — Pending |
-| 1-second tick resolution | Sufficient for use cases, avoids sub-second complexity | — Pending |
-| DB reload + reconcile on rebalance | Authoritative rebuild without needing snapshot transfer | — Pending |
-| Multi-tenancy from v1 | Core to the design, retrofitting isolation is harder | — Pending |
-| 1-minute DB buckets | Fine enough for promotion, manageable row counts | — Pending |
+| Go as implementation language | Strong concurrency, infra ecosystem, performance | ✓ Good — 17.8k LOC, clean interfaces |
+| PostgreSQL over pluggable storage | Simplicity, ACID transactions, avoid abstraction cost | ✓ Good — pgx/pgxpool, dual pools |
+| WebSocket over gRPC | Simpler, HTTP-compatible, sufficient for push-hint pattern | — Pending (Phase 7) |
+| Two-tier time wheel (memory + DB) | Balances performance with simplicity, avoids Redis dependency | — Pending (Phase 6) |
+| Per-partition wheels (not per-node) | Clean ownership isolation, simpler rebalance reasoning | — Pending (Phase 6) |
+| 1-second tick resolution | Sufficient for use cases, avoids sub-second complexity | — Pending (Phase 6) |
+| DB reload + reconcile on rebalance | Authoritative rebuild without needing snapshot transfer | — Pending (Phase 6) |
+| Multi-tenancy from v1 | Core to the design, retrofitting isolation is harder | ✓ Good — tenant_id everywhere, quotas enforced |
+| 1-minute DB buckets | Fine enough for promotion, manageable row counts | — Pending (Phase 6) |
+| Hand-written pgx queries over sqlc | Direct control, interface-based testing, no codegen dependency | ✓ Good — clean repository layer |
+| Raft for cluster membership | Consistent hashing ring for partition assignment | ✓ Good — hashicorp/raft, BoltDB/TCP |
+| Convention-based FencedExec | Caller writes WHERE fencing_token, helper checks RowsAffected | ✓ Good — simple, consistent |
+| DB-only dispatch before time wheel | Prove correctness first, optimize later | ✓ Good — all flows verified |
+| DAG definition in Phase 3, resolution in Phase 8 | Separate creation-time validation from runtime enforcement | ✓ Good — cycle detection works |
+| DispatchRequest wrapper over schema change | Avoid adding RetryConfig/HandlerRef columns to jobs | ⚠️ Revisit — HandlerRef needed on jobs (added in 5.1) |
+| Passive rebalancing (TTL expiry) | Avoid explicit release calls, simpler shutdown | ✓ Good — natural partition handoff |
 
 ---
-*Last updated: 2026-02-21 after initialization*
+*Last updated: 2026-02-24 after v1.0 milestone*
