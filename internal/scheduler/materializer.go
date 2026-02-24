@@ -358,6 +358,7 @@ func (m *Materializer) buildJob(def *domain.ScheduleDefinition, occ *domain.Occu
 		ScheduledTime:  occ.ScheduledTime,
 		Priority:       0,
 		PartitionKey:   fmt.Sprintf("schedule:%s", def.ID.String()),
+		HandlerRef:     def.HandlerRef,
 		State:          domain.JobStateQueued,
 		Payload:        def.PayloadTemplate,
 		TimeoutMs:      def.TimeoutMs,

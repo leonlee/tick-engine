@@ -197,12 +197,12 @@ func (r *pgxDeadLetterRepository) ReplayInTx(ctx context.Context, tx pgx.Tx, dea
 	_, err = tx.Exec(ctx, `
 		INSERT INTO jobs (
 			job_id, tenant_id, schedule_id, occurrence_id,
-			scheduled_time, priority, partition_key, state,
+			scheduled_time, priority, partition_key, handler_ref, state,
 			payload, timeout_ms, idempotency_key, partition_id,
 			version, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())`,
 		newJob.ID.String(), newJob.TenantID.String(), newJob.ScheduleID.String(), newJob.OccurrenceID.String(),
-		newJob.ScheduledTime, newJob.Priority, newJob.PartitionKey, string(newJob.State),
+		newJob.ScheduledTime, newJob.Priority, newJob.PartitionKey, newJob.HandlerRef, string(newJob.State),
 		newJob.Payload, newJob.TimeoutMs, newJob.IdempotencyKey, newJob.PartitionID,
 		newJob.Version,
 	)
