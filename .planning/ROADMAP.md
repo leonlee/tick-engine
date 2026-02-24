@@ -134,13 +134,14 @@ Plans:
   3. Jobs exceeding their configured timeout are marked as failed and become available for retry or dead-lettering
   4. Jobs exhausting all retries move to the dead-letter queue with full context (error, attempt history) for inspection and manual replay
   5. When a scheduler node dies, its partitions are reassigned and in-flight work is recovered by other nodes without manual intervention
-**Plans**: 4 plans
+**Plans**: 5 plans
 
 Plans:
 - [x] 05-01-PLAN.md — Schema migration + Handler interface + Retry engine (TDD)
 - [x] 05-02-PLAN.md — Job/Run/DeadLetter repository layer for execution lifecycle
 - [x] 05-03-PLAN.md — Dispatcher service with heartbeat, timeout, recovery scanner
 - [x] 05-04-PLAN.md — Dead-letter API + Materializer-Dispatcher wiring + main.go lifecycle
+- [ ] 05-05-PLAN.md — Gap closure: Wire HandlerRef through domain.Job for recovery re-dispatch
 
 ### Phase 6: Time Wheel and Dispatch Optimization
 **Goal**: A per-partition memory time wheel reduces dispatch latency from poll-interval to near-zero while maintaining DB as the authoritative source of truth
