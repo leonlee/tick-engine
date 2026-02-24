@@ -51,6 +51,17 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 - Schema-per-tenant isolation — logical isolation via tenant_id column is sufficient
 - Calendar-based scheduling (business days, holidays) — can be layered via custom trigger types
 
+## Current Milestone: v1.1 Runtime Engine
+
+**Goal:** Build the full runtime engine — time wheel, WebSocket dispatch, DAG resolution, observability, and production hardening.
+
+**Target features:**
+- Two-tier time wheel with per-partition memory wheel and DB minute-buckets
+- WebSocket dispatch with push-hint/pull-claim pattern
+- DAG job dependency resolution at runtime
+- Backpressure handling and control plane commands
+- Observability, structured logging, history API, and data retention
+
 ## Context
 
 Shipped v1.0 with 17,800 LOC Go across 195 files.
@@ -98,4 +109,4 @@ Key observations from v1.0:
 | Passive rebalancing (TTL expiry) | Avoid explicit release calls, simpler shutdown | ✓ Good — natural partition handoff |
 
 ---
-*Last updated: 2026-02-24 after v1.0 milestone*
+*Last updated: 2026-02-24 after v1.1 milestone started*
