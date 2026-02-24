@@ -19,6 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 3.2: v1.0 Integration Polish** - INSERTED — Wire DebugHandler to HTTP mux, implement NodeID auto-generation, fix stale config comment (closes INT-DEBUG-01, INT-CONFIG-01) (completed 2026-02-23)
 - [x] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules (completed 2026-02-23)
 - [x] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue (completed 2026-02-24)
+- [ ] **Phase 5.1: HandlerRef Persistence Fix** - INSERTED — Set HandlerRef on Job creation in materializer and dead-letter replay so recovery/retry/replay dispatch correctly
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
 - [ ] **Phase 7: WebSocket Transport and Control** - Push-hint delivery, executor connection management, control commands, and tenant priority/backpressure
 - [ ] **Phase 8: DAG Dependency Resolution** - Runtime dependency enforcement so upstream jobs gate downstream dispatch
@@ -141,7 +142,23 @@ Plans:
 - [x] 05-02-PLAN.md — Job/Run/DeadLetter repository layer for execution lifecycle
 - [x] 05-03-PLAN.md — Dispatcher service with heartbeat, timeout, recovery scanner
 - [x] 05-04-PLAN.md — Dead-letter API + Materializer-Dispatcher wiring + main.go lifecycle
-- [ ] 05-05-PLAN.md — Gap closure: Wire HandlerRef through domain.Job for recovery re-dispatch
+- [x] 05-05-PLAN.md — Gap closure: Wire HandlerRef through domain.Job for recovery re-dispatch
+
+### Phase 5.1: HandlerRef Persistence Fix
+**Goal**: All code paths that create `domain.Job` instances set `HandlerRef` so that recovery, retry, and dead-letter replay dispatch correctly
+**Depends on**: Phase 5
+**Requirements**: EXEC-07, FAIL-01, FAIL-03
+**Gap Closure**: Closes remaining gaps from v1.0-MILESTONE-AUDIT.md — materializer.buildJob and DeadLetterService.Replay/BulkReplay do not set HandlerRef; ReplayInTx INSERT omits handler_ref column
+**Success Criteria** (what must be TRUE):
+  1. `materializer.buildJob` sets `HandlerRef: def.HandlerRef` on the `domain.Job` struct, so the value is persisted to DB and available for recovery/retry re-dispatch
+  2. `DeadLetterService.Replay` and `BulkReplay` set `HandlerRef: def.HandlerRef` on `newJob`
+  3. `DeadLetterRepository.ReplayInTx` INSERT includes `handler_ref` column bound to `newJob.HandlerRef`
+  4. Replayed dead-letter jobs can be claimed and dispatched by the executor (no re-dead-lettering)
+  5. Recovery-scanned jobs from DB carry correct HandlerRef for Dispatcher routing
+**Plans**: TBD
+
+Plans:
+- [ ] 05.1-01: TBD
 
 ### Phase 6: Time Wheel and Dispatch Optimization
 **Goal**: A per-partition memory time wheel reduces dispatch latency from poll-interval to near-zero while maintaining DB as the authoritative source of truth
@@ -206,9 +223,10 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 -> 2 -> 3 -> 3.1 -> 3.2 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9
+Phases execute in numeric order: 1 -> 2 -> 3 -> 3.1 -> 3.2 -> 4 -> 5 -> 5.1 -> 6 -> 7 -> 8 -> 9
 Note: Phase 3 depends only on Phase 1 (not Phase 2), so Phases 2 and 3 could theoretically overlap.
 Phases 3.1 and 3.2 are INSERTED gap closure phases that must complete before Phase 4.
+Phase 5.1 is an INSERTED gap closure phase that must complete before Phase 6.
 Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 
 | Phase | Plans Complete | Status | Completed |
@@ -219,7 +237,8 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | 3.1. Cross-Phase Integration Wiring | 2/2 | Complete    | 2026-02-23 |
 | 3.2. v1.0 Integration Polish | 1/1 | Complete    | 2026-02-23 |
 | 4. Occurrence Materialization | 3/3 | Complete | 2026-02-23 |
-| 5. Job Execution | 4/4 | Complete | 2026-02-24 |
+| 5. Job Execution | 5/5 | Complete | 2026-02-24 |
+| 5.1. HandlerRef Persistence Fix | 0/? | Not started | - |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |
 | 7. WebSocket Transport and Control | 0/? | Not started | - |
 | 8. DAG Dependency Resolution | 0/? | Not started | - |
