@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 05: Job Execution
+**Current focus:** Phase 05.1: HandlerRef Persistence Fix
 
 ## Current Position
 
-Phase: 05 (Job Execution)
-Plan: 5 of 5 in current phase
+Phase: 05.1 (HandlerRef Persistence Fix)
+Plan: 1 of 1 in current phase
 Status: Complete
-Last activity: 2026-02-24 -- Completed 05-05-PLAN.md (HandlerRef wiring gap closure)
+Last activity: 2026-02-24 -- Completed 05.1-01-PLAN.md (HandlerRef persistence fix)
 
 Progress: [████████████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 23
+- Total plans completed: 24
 - Average duration: 4min
-- Total execution time: 1.71 hours
+- Total execution time: 1.78 hours
 
 **By Phase:**
 
@@ -35,9 +35,10 @@ Progress: [████████████████] 100%
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
 | 5 - Job Execution | 5/5 | 21min | 4min |
+| 5.1 - HandlerRef Persistence Fix | 1/1 | 4min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 05-01 (3min), 05-02 (3min), 05-03 (6min), 05-04 (7min), 05-05 (2min)
+- Last 5 plans: 05-02 (3min), 05-03 (6min), 05-04 (7min), 05-05 (2min), 05.1-01 (4min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -46,6 +47,7 @@ Progress: [████████████████] 100%
 | Phase 05 P03 | 6min | 2 tasks | 3 files |
 | Phase 05 P04 | 7min | 2 tasks | 7 files |
 | Phase 05 P05 | 2min | 2 tasks | 4 files |
+| Phase 05.1 P01 | 4min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -138,6 +140,8 @@ Recent decisions affecting current work:
 - [05-04]: BulkReplay uses per-entry transactions (not single bulk tx) for partial progress on failures
 - [05-04]: Recovery scanner runs as goroutine with context cancellation for clean shutdown
 - [05-05]: HandlerRef placed between PartitionKey and State in Job struct to match DB column ordering convention
+- [05.1-01]: No new files or interfaces needed -- four localized edits to existing code
+- [05.1-01]: ReplayInTx keeps inline SQL (not refactored to use JobRepository.InsertInTx) to preserve repository isolation convention
 
 ### Pending Todos
 
@@ -152,5 +156,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-24
-Stopped at: Completed 05-05-PLAN.md (HandlerRef wiring gap closure) -- Phase 05 fully complete
-Resume file: .planning/phases/05-job-execution/05-05-SUMMARY.md
+Stopped at: Completed 05.1-01-PLAN.md (HandlerRef persistence fix) -- Phase 05.1 fully complete
+Resume file: .planning/phases/05.1-handlerref-persistence-fix/05.1-01-SUMMARY.md

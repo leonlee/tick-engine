@@ -25,7 +25,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **EXEC-04**: System enforces per-task timeout and marks stuck tasks as failed
 - [ ] **EXEC-05**: Scheduler pushes best-effort hints via WebSocket; executors claim jobs from DB authoritatively
 - [x] **EXEC-06**: Every job carries a framework-generated idempotency key for exactly-once effects
-- [ ] **EXEC-07**: Jobs exhausting all retries move to a dead-letter queue for inspection and replay
+- [x] **EXEC-07**: Jobs exhausting all retries move to a dead-letter queue for inspection and replay
 - [x] **EXEC-08**: Work is partitioned by hash(tenant_id, key); partitions owned via lease; adding nodes rebalances
 
 ### Dependencies
@@ -50,9 +50,9 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### Failure Handling
 
-- [ ] **FAIL-01**: Failed jobs automatically retry per their configured retry policy
+- [x] **FAIL-01**: Failed jobs automatically retry per their configured retry policy
 - [x] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
-- [ ] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
+- [x] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
 - [x] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
 - [x] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
 - [ ] **FAIL-06**: Partition rebalance rebuilds time wheel from DB and reconciles in-flight jobs
@@ -113,7 +113,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | EXEC-04 | Phase 5 | Complete |
 | EXEC-05 | Phase 7 | Pending |
 | EXEC-06 | Phase 4 | Complete |
-| EXEC-07 | Phase 5 (+5.1 fix) | Pending |
+| EXEC-07 | Phase 5 (+5.1 fix) | Complete |
 | EXEC-08 | Phase 2 (+3.1 wiring, +3.2 polish) | Complete |
 | DEPS-01 | Phase 8 | Pending |
 | DEPS-02 | Phase 3 | Complete |
@@ -126,9 +126,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-03 | Phase 9 | Pending |
 | OBSV-04 | Phase 3 | Complete |
 | OBSV-05 | Phase 9 | Pending |
-| FAIL-01 | Phase 5 (+5.1 fix) | Pending |
+| FAIL-01 | Phase 5 (+5.1 fix) | Complete |
 | FAIL-02 | Phase 2 (+3.1 wiring) | Complete |
-| FAIL-03 | Phase 5 (+5.1 fix) | Pending |
+| FAIL-03 | Phase 5 (+5.1 fix) | Complete |
 | FAIL-04 | Phase 2 | Complete |
 | FAIL-05 | Phase 5 | Complete |
 | FAIL-06 | Phase 6 | Pending |

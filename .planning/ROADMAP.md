@@ -19,7 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 3.2: v1.0 Integration Polish** - INSERTED — Wire DebugHandler to HTTP mux, implement NodeID auto-generation, fix stale config comment (closes INT-DEBUG-01, INT-CONFIG-01) (completed 2026-02-23)
 - [x] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules (completed 2026-02-23)
 - [x] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue (completed 2026-02-24)
-- [ ] **Phase 5.1: HandlerRef Persistence Fix** - INSERTED — Set HandlerRef on Job creation in materializer and dead-letter replay so recovery/retry/replay dispatch correctly
+- [x] **Phase 5.1: HandlerRef Persistence Fix** - INSERTED — Set HandlerRef on Job creation in materializer and dead-letter replay so recovery/retry/replay dispatch correctly (completed 2026-02-24)
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
 - [ ] **Phase 7: WebSocket Transport and Control** - Push-hint delivery, executor connection management, control commands, and tenant priority/backpressure
 - [ ] **Phase 8: DAG Dependency Resolution** - Runtime dependency enforcement so upstream jobs gate downstream dispatch
@@ -158,7 +158,7 @@ Plans:
 **Plans**: 1 plan
 
 Plans:
-- [ ] 05.1-01-PLAN.md — Fix HandlerRef in materializer.buildJob, DeadLetterService.Replay/BulkReplay, and ReplayInTx SQL INSERT + add test coverage
+- [x] 05.1-01-PLAN.md — Fix HandlerRef in materializer.buildJob, DeadLetterService.Replay/BulkReplay, and ReplayInTx SQL INSERT + add test coverage
 
 ### Phase 6: Time Wheel and Dispatch Optimization
 **Goal**: A per-partition memory time wheel reduces dispatch latency from poll-interval to near-zero while maintaining DB as the authoritative source of truth
@@ -238,7 +238,7 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | 3.2. v1.0 Integration Polish | 1/1 | Complete    | 2026-02-23 |
 | 4. Occurrence Materialization | 3/3 | Complete | 2026-02-23 |
 | 5. Job Execution | 5/5 | Complete | 2026-02-24 |
-| 5.1. HandlerRef Persistence Fix | 0/? | Not started | - |
+| 5.1. HandlerRef Persistence Fix | 1/1 | Complete | 2026-02-24 |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |
 | 7. WebSocket Transport and Control | 0/? | Not started | - |
 | 8. DAG Dependency Resolution | 0/? | Not started | - |
