@@ -1,0 +1,39 @@
+# Go binary outputs
+tick-engine
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+
+# Test artifacts
+*.test
+*.out
+coverage.out
+coverage.html
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Go workspace
+vendor/
+go.work
+go.work.sum
+
+# Environment files
+.env
+.env.*
+
+# Raft and data directories
+raft-data/
+data/
