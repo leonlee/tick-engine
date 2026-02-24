@@ -20,7 +20,7 @@ Requirements for initial release. Each maps to roadmap phases.
 ### Execution
 
 - [x] **EXEC-01**: System guarantees at-least-once delivery for all scheduled jobs
-- [ ] **EXEC-02**: Tasks execute across a pool of distributed workers
+- [x] **EXEC-02**: Tasks execute across a pool of distributed workers
 - [x] **EXEC-03**: Failed tasks retry with configurable backoff, max attempts, jitter, and retry window
 - [x] **EXEC-04**: System enforces per-task timeout and marks stuck tasks as failed
 - [ ] **EXEC-05**: Scheduler pushes best-effort hints via WebSocket; executors claim jobs from DB authoritatively
@@ -52,7 +52,7 @@ Requirements for initial release. Each maps to roadmap phases.
 
 - [x] **FAIL-01**: Failed jobs automatically retry per their configured retry policy
 - [x] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
-- [ ] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
+- [x] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
 - [x] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
 - [x] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
 - [ ] **FAIL-06**: Partition rebalance rebuilds time wheel from DB and reconciles in-flight jobs
@@ -108,7 +108,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCHED-06 | Phase 4 | Complete |
 | SCHED-07 | Phase 3 | Complete |
 | EXEC-01 | Phase 5 | Complete |
-| EXEC-02 | Phase 5 | Pending |
+| EXEC-02 | Phase 5 | Complete |
 | EXEC-03 | Phase 5 | Complete |
 | EXEC-04 | Phase 5 | Complete |
 | EXEC-05 | Phase 7 | Pending |
@@ -128,7 +128,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-05 | Phase 9 | Pending |
 | FAIL-01 | Phase 5 | Complete |
 | FAIL-02 | Phase 2 (+3.1 wiring) | Complete |
-| FAIL-03 | Phase 5 | Pending |
+| FAIL-03 | Phase 5 | Complete |
 | FAIL-04 | Phase 2 | Complete |
 | FAIL-05 | Phase 5 | Complete |
 | FAIL-06 | Phase 6 | Pending |

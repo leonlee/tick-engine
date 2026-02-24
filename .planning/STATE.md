@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 05 (Job Execution)
-Plan: 2 of 4 in current phase
+Plan: 3 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-24 -- Completed 05-02-PLAN.md (Execution repositories: job claim, run tracking, dead-letter)
+Last activity: 2026-02-24 -- Completed 05-03-PLAN.md (Dispatcher and recovery scanner)
 
-Progress: [████████░░░░░░░░] 50%
+Progress: [██████████░░░░░░] 75%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 20
+- Total plans completed: 21
 - Average duration: 4min
-- Total execution time: 1.34 hours
+- Total execution time: 1.44 hours
 
 **By Phase:**
 
@@ -34,15 +34,16 @@ Progress: [████████░░░░░░░░] 50%
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
-| 5 - Job Execution | 2/4 | 6min | 3min |
+| 5 - Job Execution | 3/4 | 12min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 04-02 (2min), 04-01 (10min), 04-03 (5min), 05-01 (3min), 05-02 (3min)
+- Last 5 plans: 04-01 (10min), 04-03 (5min), 05-01 (3min), 05-02 (3min), 05-03 (6min)
 - Trend: Stable
 
 *Updated after each plan completion*
 | Phase 05 P01 | 3min | 2 tasks | 5 files |
 | Phase 05 P02 | 3min | 2 tasks | 3 files |
+| Phase 05 P03 | 6min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -122,6 +123,12 @@ Recent decisions affecting current work:
 - [05-02]: RetryJob updates scheduled_time to retryAt for correct position in claim ordering
 - [05-02]: DeadLetterFilters default limit 50, max 200, with COUNT(*) OVER() for total count
 - [05-02]: ReplayInTx verifies dead-letter existence before inserting new job to prevent orphaned replays
+- [05-03]: DispatchRequest wraps job with RetryConfig and HandlerRef to avoid schema changes to jobs table
+- [05-03]: Heartbeat goroutine per-job sends periodic UpdateHeartbeat; ExtendTimeout logged for observability in Phase 5
+- [05-03]: processResult re-queries ListByJobID for accurate attempt count rather than trusting in-memory state
+- [05-03]: failJobNoHandler immediately dead-letters with no run record (no execution attempt occurred)
+- [05-03]: Recovery scanner uses batch processing with configurable pause to prevent retry storm (Pitfall 2)
+- [05-03]: RunPeriodic adds 0-10s startup jitter to prevent thundering herd after cluster restart
 
 ### Pending Todos
 
@@ -136,5 +143,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-24
-Stopped at: Completed 05-02-PLAN.md (Execution repositories: job claim, run tracking, dead-letter)
-Resume file: .planning/phases/05-job-execution/05-02-SUMMARY.md
+Stopped at: Completed 05-03-PLAN.md (Dispatcher and recovery scanner)
+Resume file: .planning/phases/05-job-execution/05-03-SUMMARY.md
