@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 05 (Job Execution)
-Plan: 1 of 4 in current phase
+Plan: 2 of 4 in current phase
 Status: In Progress
-Last activity: 2026-02-24 -- Completed 05-01-PLAN.md (Dispatch foundation: types, retry, migration)
+Last activity: 2026-02-24 -- Completed 05-02-PLAN.md (Execution repositories: job claim, run tracking, dead-letter)
 
-Progress: [████░░░░░░░░░░░░] 25%
+Progress: [████████░░░░░░░░] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 19
+- Total plans completed: 20
 - Average duration: 4min
-- Total execution time: 1.29 hours
+- Total execution time: 1.34 hours
 
 **By Phase:**
 
@@ -34,14 +34,15 @@ Progress: [████░░░░░░░░░░░░] 25%
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
-| 5 - Job Execution | 1/4 | 3min | 3min |
+| 5 - Job Execution | 2/4 | 6min | 3min |
 
 **Recent Trend:**
-- Last 5 plans: 03.2-01 (3min), 04-02 (2min), 04-01 (10min), 04-03 (5min), 05-01 (3min)
+- Last 5 plans: 04-02 (2min), 04-01 (10min), 04-03 (5min), 05-01 (3min), 05-02 (3min)
 - Trend: Stable
 
 *Updated after each plan completion*
 | Phase 05 P01 | 3min | 2 tasks | 5 files |
+| Phase 05 P02 | 3min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -116,6 +117,11 @@ Recent decisions affecting current work:
 - [05-01]: ParseRetryPolicy fills defaults for zero/missing fields rather than rejecting partial config
 - [05-01]: ComputeRetryDelay uses iterative doubling loop (not bit shift) for overflow protection
 - [05-01]: ShouldRetry checks failure mode first, then retryable flag, then max attempts, then retry window
+- [05-02]: ClaimQueuedJobs sets last_heartbeat_at = NOW() during claim to establish initial heartbeat baseline
+- [05-02]: DeadLetterJob accepts jobs in failed OR timed_out state (both valid pre-dead-letter terminal states)
+- [05-02]: RetryJob updates scheduled_time to retryAt for correct position in claim ordering
+- [05-02]: DeadLetterFilters default limit 50, max 200, with COUNT(*) OVER() for total count
+- [05-02]: ReplayInTx verifies dead-letter existence before inserting new job to prevent orphaned replays
 
 ### Pending Todos
 
@@ -130,5 +136,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-24
-Stopped at: Completed 05-01-PLAN.md (Dispatch foundation: types, retry engine, migration)
-Resume file: .planning/phases/05-job-execution/05-01-SUMMARY.md
+Stopped at: Completed 05-02-PLAN.md (Execution repositories: job claim, run tracking, dead-letter)
+Resume file: .planning/phases/05-job-execution/05-02-SUMMARY.md
