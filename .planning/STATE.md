@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 05 (Job Execution)
-Plan: 3 of 4 in current phase
-Status: In Progress
-Last activity: 2026-02-24 -- Completed 05-03-PLAN.md (Dispatcher and recovery scanner)
+Plan: 4 of 4 in current phase
+Status: Complete
+Last activity: 2026-02-24 -- Completed 05-04-PLAN.md (End-to-end wiring)
 
-Progress: [██████████░░░░░░] 75%
+Progress: [████████████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 21
+- Total plans completed: 22
 - Average duration: 4min
-- Total execution time: 1.44 hours
+- Total execution time: 1.68 hours
 
 **By Phase:**
 
@@ -34,16 +34,17 @@ Progress: [██████████░░░░░░] 75%
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
-| 5 - Job Execution | 3/4 | 12min | 4min |
+| 5 - Job Execution | 4/4 | 19min | 5min |
 
 **Recent Trend:**
-- Last 5 plans: 04-01 (10min), 04-03 (5min), 05-01 (3min), 05-02 (3min), 05-03 (6min)
+- Last 5 plans: 04-03 (5min), 05-01 (3min), 05-02 (3min), 05-03 (6min), 05-04 (7min)
 - Trend: Stable
 
 *Updated after each plan completion*
 | Phase 05 P01 | 3min | 2 tasks | 5 files |
 | Phase 05 P02 | 3min | 2 tasks | 3 files |
 | Phase 05 P03 | 6min | 2 tasks | 3 files |
+| Phase 05 P04 | 7min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -129,6 +130,12 @@ Recent decisions affecting current work:
 - [05-03]: failJobNoHandler immediately dead-letters with no run record (no execution attempt occurred)
 - [05-03]: Recovery scanner uses batch processing with configurable pause to prevent retry storm (Pitfall 2)
 - [05-03]: RunPeriodic adds 0-10s startup jitter to prevent thundering herd after cluster restart
+- [05-04]: JobDispatcher interface passes handlerRef and retryConfig from ScheduleDefinition so Dispatcher avoids schedule lookup
+- [05-04]: Dispatcher created before Materializer in main.go; Materializer stopped before Dispatcher in shutdown
+- [05-04]: dispatcherAdapter in main.go bridges scheduler.JobDispatcher to dispatch.Dispatcher (not shared interface)
+- [05-04]: RegisterDeadLetterRoutes function enables late-binding dead-letter routes without coupling API Dependencies to dispatch
+- [05-04]: BulkReplay uses per-entry transactions (not single bulk tx) for partial progress on failures
+- [05-04]: Recovery scanner runs as goroutine with context cancellation for clean shutdown
 
 ### Pending Todos
 
@@ -143,5 +150,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-24
-Stopped at: Completed 05-03-PLAN.md (Dispatcher and recovery scanner)
-Resume file: .planning/phases/05-job-execution/05-03-SUMMARY.md
+Stopped at: Completed 05-04-PLAN.md (End-to-end wiring) -- Phase 05 complete
+Resume file: .planning/phases/05-job-execution/05-04-SUMMARY.md

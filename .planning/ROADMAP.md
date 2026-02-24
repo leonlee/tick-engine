@@ -17,8 +17,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 3: Schedule Management API** - Control plane for schedule CRUD, tenant isolation, quotas, DAG validation, and audit logging (completed 2026-02-22)
 - [x] **Phase 3.1: Cross-Phase Integration Wiring** - INSERTED — Wire partition_id into schedule creation, implement main.go startup, thread lease pool to LeaseStore (completed 2026-02-23)
 - [x] **Phase 3.2: v1.0 Integration Polish** - INSERTED — Wire DebugHandler to HTTP mux, implement NodeID auto-generation, fix stale config comment (closes INT-DEBUG-01, INT-CONFIG-01) (completed 2026-02-23)
-- [ ] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules
-- [ ] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue
+- [x] **Phase 4: Occurrence Materialization** - Scheduler loop that materializes occurrences, applies misfire policies, and creates jobs from schedules (completed 2026-02-23)
+- [x] **Phase 5: Job Execution** - Executor pull loop with at-least-once delivery, retry engine, timeout enforcement, and dead-letter queue (completed 2026-02-24)
 - [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
 - [ ] **Phase 7: WebSocket Transport and Control** - Push-hint delivery, executor connection management, control commands, and tenant priority/backpressure
 - [ ] **Phase 8: DAG Dependency Resolution** - Runtime dependency enforcement so upstream jobs gate downstream dispatch
@@ -73,11 +73,11 @@ Plans:
 **Plans**: 5 plans
 
 Plans:
-- [ ] 03-01-PLAN.md — Schema migration + domain model extensions + new Go dependencies
-- [ ] 03-02-PLAN.md — Repository layer (schedule, tenant, audit, quota, idempotency)
-- [ ] 03-03-PLAN.md — HTTP transport foundation (chi server, middleware, request/response helpers)
-- [ ] 03-04-PLAN.md — Service layer with DAG cycle detection (TDD) + quota + audit
-- [ ] 03-05-PLAN.md — HTTP handlers + route wiring + batch endpoint
+- [x] 03-01-PLAN.md — Schema migration + domain model extensions + new Go dependencies
+- [x] 03-02-PLAN.md — Repository layer (schedule, tenant, audit, quota, idempotency)
+- [x] 03-03-PLAN.md — HTTP transport foundation (chi server, middleware, request/response helpers)
+- [x] 03-04-PLAN.md — Service layer with DAG cycle detection (TDD) + quota + audit
+- [x] 03-05-PLAN.md — HTTP handlers + route wiring + batch endpoint
 
 ### Phase 3.1: Cross-Phase Integration Wiring
 **Goal**: All cross-phase integration gaps from the v1.0 milestone audit are closed — partition assignment works, the application starts, and lease isolation is correct
@@ -91,8 +91,8 @@ Plans:
 **Plans**: 2 plans
 
 Plans:
-- [ ] 03.1-01-PLAN.md — Partition assignment wiring + pool isolation + config extensions
-- [ ] 03.1-02-PLAN.md — main.go startup/shutdown + readiness probe
+- [x] 03.1-01-PLAN.md — Partition assignment wiring + pool isolation + config extensions
+- [x] 03.1-02-PLAN.md — main.go startup/shutdown + readiness probe
 
 ### Phase 3.2: v1.0 Integration Polish
 **Goal**: All non-critical integration gaps from the v1.0 milestone audit are closed — debug endpoint is accessible, NodeID auto-generates for multi-node, and stale documentation is corrected
@@ -106,7 +106,7 @@ Plans:
 **Plans**: 1 plan
 
 Plans:
-- [ ] 03.2-01-PLAN.md — Wire debug endpoint, implement NodeID auto-generation, fix stale comment
+- [x] 03.2-01-PLAN.md — Wire debug endpoint, implement NodeID auto-generation, fix stale comment
 
 ### Phase 4: Occurrence Materialization
 **Goal**: The scheduler loop reliably materializes occurrences from schedule definitions and creates jobs, correctly handling timezones, DST transitions, and misfires
@@ -120,9 +120,9 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 04-01-PLAN.md — DST-aware occurrence computation + misfire policy engine (TDD)
-- [ ] 04-02-PLAN.md — Occurrence and job repository layer with idempotent inserts
-- [ ] 04-03-PLAN.md — Materializer service loop + main.go wiring
+- [x] 04-01-PLAN.md — DST-aware occurrence computation + misfire policy engine (TDD)
+- [x] 04-02-PLAN.md — Occurrence and job repository layer with idempotent inserts
+- [x] 04-03-PLAN.md — Materializer service loop + main.go wiring
 
 ### Phase 5: Job Execution
 **Goal**: Jobs are claimed and executed by distributed workers with at-least-once delivery, configurable retries, timeout enforcement, and dead-letter handling
@@ -137,10 +137,10 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 05-01-PLAN.md — Schema migration + Handler interface + Retry engine (TDD)
-- [ ] 05-02-PLAN.md — Job/Run/DeadLetter repository layer for execution lifecycle
-- [ ] 05-03-PLAN.md — Dispatcher service with heartbeat, timeout, recovery scanner
-- [ ] 05-04-PLAN.md — Dead-letter API + Materializer-Dispatcher wiring + main.go lifecycle
+- [x] 05-01-PLAN.md — Schema migration + Handler interface + Retry engine (TDD)
+- [x] 05-02-PLAN.md — Job/Run/DeadLetter repository layer for execution lifecycle
+- [x] 05-03-PLAN.md — Dispatcher service with heartbeat, timeout, recovery scanner
+- [x] 05-04-PLAN.md — Dead-letter API + Materializer-Dispatcher wiring + main.go lifecycle
 
 ### Phase 6: Time Wheel and Dispatch Optimization
 **Goal**: A per-partition memory time wheel reduces dispatch latency from poll-interval to near-zero while maintaining DB as the authoritative source of truth
@@ -213,12 +213,12 @@ Phases 7, 8, and 9 all depend on Phase 5 but are independent of each other.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Schema and Domain Foundation | 3/3 | Complete | 2026-02-21 |
-| 2. Partition Lease Infrastructure | 0/? | Complete    | 2026-02-21 |
-| 3. Schedule Management API | 0/? | Complete    | 2026-02-22 |
-| 3.1. Cross-Phase Integration Wiring | 1/2 | Complete    | 2026-02-23 |
+| 2. Partition Lease Infrastructure | 4/4 | Complete    | 2026-02-21 |
+| 3. Schedule Management API | 5/5 | Complete    | 2026-02-22 |
+| 3.1. Cross-Phase Integration Wiring | 2/2 | Complete    | 2026-02-23 |
 | 3.2. v1.0 Integration Polish | 1/1 | Complete    | 2026-02-23 |
-| 4. Occurrence Materialization | 0/? | Not started | - |
-| 5. Job Execution | 0/? | Not started | - |
+| 4. Occurrence Materialization | 3/3 | Complete | 2026-02-23 |
+| 5. Job Execution | 4/4 | Complete | 2026-02-24 |
 | 6. Time Wheel and Dispatch Optimization | 0/? | Not started | - |
 | 7. WebSocket Transport and Control | 0/? | Not started | - |
 | 8. DAG Dependency Resolution | 0/? | Not started | - |
