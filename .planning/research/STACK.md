@@ -1,513 +1,502 @@
-# Stack Research: Distributed Scheduling System in Go
+# Stack Research: v1.1 Runtime Engine Additions
 
-**Research Date:** 2026-02-21
-**Project:** tick-engine
-**Dimension:** Technology stack for greenfield distributed scheduling system
-**Downstream Consumer:** Roadmap creation and initial implementation
-
----
-
-## Executive Summary
-
-This document prescribes the standard 2025/2026 Go stack for building tick-engine, a distributed scheduling system targeting ~1000 QPS per node with PostgreSQL persistence, WebSocket executor transport, and a two-tier time wheel. Every recommendation includes a specific version, rationale, and confidence level. Anti-recommendations (what NOT to use) are called out explicitly.
+**Domain:** Distributed scheduling system -- runtime engine layer
+**Researched:** 2026-02-24
+**Confidence:** HIGH
+**Scope:** NEW dependencies only. Existing stack (pgx v5.8.0, chi v5.2.5, goose v3.26.0, koanf v2.3.2, robfig/cron v3.0.1, ulid v2.1.1, hashicorp/raft v1.7.3, golang.org/x/time v0.14.0) is validated and unchanged.
 
 ---
 
-## 1. Language and Runtime
+## Existing Stack (DO NOT CHANGE)
 
-### Go 1.24+
+These are shipped in v1.0 and remain as-is:
 
-- **Version:** Go 1.24 (released Feb 2025) or Go 1.25 (released Aug 2025)
-- **Confidence:** HIGH
-- **Rationale:** Go 1.24 introduced `rand/v2` improvements and enhanced toolchain management. Go 1.25 adds `go.sum` verification improvements. Both are current stable releases supported by all recommended libraries. The project requires goroutine-per-partition concurrency, channel-based signaling, and `context.Context` propagation -- all first-class Go strengths.
-- **What NOT to use:** Do not target Go 1.22 or earlier. The `log/slog` stdlib (Go 1.21+) is a hard dependency, and several libraries now require Go 1.24+.
+| Component | Library | Version | Status |
+|-----------|---------|---------|--------|
+| Language | Go | 1.25.0 | Locked |
+| PostgreSQL driver | jackc/pgx/v5 | v5.8.0 | Locked |
+| HTTP router | go-chi/chi/v5 | v5.2.5 | Locked |
+| Migrations | pressly/goose/v3 | v3.26.0 | Locked |
+| Config | knadh/koanf/v2 | v2.3.2 | Locked |
+| Cron parsing | robfig/cron/v3 | v3.0.1 | Locked |
+| ID generation | oklog/ulid/v2 | v2.1.1 | Locked |
+| Consensus | hashicorp/raft | v1.7.3 | Locked |
+| Rate limiting | golang.org/x/time | v0.14.0 | Locked |
+| Validation | go-playground/validator/v10 | v10.30.1 | Locked |
+| Hash ring | serialx/hashring | v0.0.0 | Locked |
+| Logging | log/slog (stdlib) | Go 1.25 | Locked |
 
 ---
 
-## 2. PostgreSQL Driver and Connection Pooling
+## New Dependencies for v1.1
 
-### pgx v5 (`github.com/jackc/pgx/v5`) -- v5.8.0
+### 1. WebSocket: gorilla/websocket v1.5.3
 
-- **Version:** v5.8.0 (Dec 26, 2025)
-- **Confidence:** HIGH
-- **Rationale:** pgx is the de facto standard PostgreSQL driver for Go in 2025. It provides:
-  - Native PostgreSQL wire protocol (no `database/sql` overhead when used directly)
-  - Built-in connection pooling via `pgxpool` with configurable min/max connections, health checks, and lifecycle hooks
-  - COPY protocol support for bulk inserts (critical for batch occurrence materialization)
-  - Named prepared statements (reduces parse overhead for hot-path queries like lease renewal and job claiming)
-  - Row-level tracing hooks (`pgx.QueryTracer`) for OpenTelemetry integration
-  - `pgtype` package with rich PostgreSQL type support (intervals, timestamps with timezone, JSONB)
-  - Advisory lock support for distributed coordination primitives
-- **Connection Pooling:** Use `pgxpool.Pool` directly. It exposes `Stat()` for Prometheus metrics (acquired connections, idle connections, wait time). Configure `MaxConns` to `runtime.NumCPU() * 2` per service instance, `HealthCheckPeriod` to 30s, `MaxConnLifetimeJitter` to prevent thundering herd on reconnection.
-- **What NOT to use:**
-  - `lib/pq` -- effectively abandoned; no active development since 2023; lacks COPY, advisory locks, and modern type support
-  - `database/sql` wrapper around pgx -- adds unnecessary abstraction for this project. Use pgx's native interface directly for performance-critical paths (lease CAS, job claim, occurrence dedupe). Reserve `database/sql` compatibility only if you need to swap drivers, which this project explicitly does not (PostgreSQL is a hard constraint)
-  - `go-pg` / `bun` ORM -- adds query-builder abstraction that obscures the SQL. For a system where query correctness is safety-critical (CAS on leases, atomic state transitions), write explicit SQL
+| Field | Value |
+|-------|-------|
+| **Module** | `github.com/gorilla/websocket` |
+| **Version** | v1.5.3 |
+| **Purpose** | Persistent scheduler-to-executor connections for push-hint/pull-claim dispatch and control plane commands |
+| **Confidence** | HIGH |
 
-### pgxpool Configuration Recommendations
+**Why gorilla/websocket over coder/websocket:**
+
+The v1.0 research recommended `coder/websocket` (nhooyr successor) for its native `context.Context` support and concurrent write safety. After deeper analysis for v1.1's actual usage patterns, gorilla/websocket is the better fit:
+
+1. **Tick-engine's write pattern is already serialized.** The scheduler sends push-hints and control commands from a single goroutine per connection (the connection writer loop). There is no concurrent write scenario -- a write-pump goroutine reads from a channel and writes sequentially. Gorilla's "no concurrent writes" constraint costs nothing because the architecture already serializes writes through a channel.
+
+2. **gorilla/websocket is unarchived and maintained.** New core maintainers joined in mid-2024. Releases continue through 2025 (v1.5.3). The "archived" concern from the v1.0 research is no longer valid.
+
+3. **Battle-tested at massive scale.** Used by Kubernetes API server, Grafana, ArgoCD, and essentially every major Go infrastructure project. gorilla/websocket is the most widely deployed WebSocket library in Go.
+
+4. **Chi integration is trivial.** The `Upgrader.Upgrade(w, r, nil)` call works directly in any `http.HandlerFunc`, which is what chi routes accept. No adapter needed.
+
+5. **Simpler mental model.** One goroutine reads, one goroutine writes, both coordinated via channels. This matches tick-engine's existing concurrency patterns (channel-based semaphore in Dispatcher, goroutine-per-partition in Materializer).
+
+**Where coder/websocket would be better:** If executors needed to send large concurrent payloads back to the scheduler without a write-pump. tick-engine executors report results to the DB (not back over WebSocket), so this does not apply.
+
+**Integration with existing stack:**
 
 ```go
-config.MaxConns = int32(runtime.NumCPU() * 2)
-config.MinConns = 4
-config.MaxConnLifetime = 30 * time.Minute
-config.MaxConnLifetimeJitter = 5 * time.Minute
-config.MaxConnIdleTime = 5 * time.Minute
-config.HealthCheckPeriod = 30 * time.Second
+// In chi router (server.go):
+r.Get("/ws/executor", wsHandler.HandleConnect)
+
+// Handler upgrades HTTP to WebSocket:
+var upgrader = websocket.Upgrader{
+    ReadBufferSize:  1024,
+    WriteBufferSize: 1024,
+    CheckOrigin:     func(r *http.Request) bool { return true }, // Auth via token in handshake
+}
+
+func (h *WSHandler) HandleConnect(w http.ResponseWriter, r *http.Request) {
+    conn, err := upgrader.Upgrade(w, r, nil)
+    // ... register connection, start read/write pumps
+}
 ```
 
----
+**Connection lifecycle for tick-engine:**
 
-## 3. Database Migrations
-
-### goose v3 (`github.com/pressly/goose/v3`) -- v3.26.0
-
-- **Version:** v3.26.0 (Oct 3, 2025)
-- **Confidence:** HIGH
-- **Rationale:** goose is the most widely adopted Go migration tool with PostgreSQL support. Key advantages for tick-engine:
-  - Supports both SQL and Go-based migrations (SQL for schema, Go for data migrations during rebalance)
-  - Embeddable as a library (call from `main()` on startup) or standalone CLI
-  - Sequential versioned migrations with `Up` and `Down` support
-  - Transaction-per-migration by default (critical for schema safety)
-  - Works with `pgx` via `goose.SetDialect("postgres")` and `database/sql` adapter
-- **What NOT to use:**
-  - `golang-migrate/migrate` v4 -- while popular (v4.19.1), it has a more complex driver/source abstraction that adds unnecessary indirection. goose is simpler and sufficient
-  - `atlas` -- powerful but opinionated toward declarative schema management. For a system with complex migration ordering (indexes depend on partitioning strategy), imperative migrations are safer
-  - Hand-rolled migrations -- error-prone, no rollback tracking
+- Executor connects via `GET /ws/executor` with auth token in query param or header
+- Server upgrades, registers connection in per-partition registry
+- Write pump goroutine: reads from `chan []byte`, calls `conn.WriteMessage()`
+- Read pump goroutine: reads executor messages (claim results, heartbeats), dispatches to handlers
+- Ping/pong: gorilla's `SetPingHandler`/`SetPongHandler` with configurable deadline for liveness detection
+- On partition rebalance: drain connections for reassigned partitions
 
 ---
 
-## 4. HTTP Router
+### 2. Prometheus Metrics: prometheus/client_golang v1.21.1
 
-### chi v5 (`github.com/go-chi/chi/v5`) -- v5.2.5
+| Field | Value |
+|-------|-------|
+| **Module** | `github.com/prometheus/client_golang` |
+| **Version** | v1.21.1 |
+| **Purpose** | Expose operational metrics via `/metrics` endpoint for Prometheus scraping |
+| **Confidence** | HIGH |
 
-- **Version:** v5.2.5 (Feb 5, 2026)
-- **Confidence:** HIGH
-- **Rationale:** chi is the standard lightweight router for Go services that need more than `net/http.ServeMux` but less than a full framework. Key advantages:
-  - 100% compatible with `net/http` -- handlers are `http.HandlerFunc`, no proprietary context
-  - Middleware chaining (logging, recovery, request ID, tenant extraction, auth)
-  - Route groups for manager API vs health/metrics endpoints
-  - Zero external dependencies
-  - ~1000 LOC -- easy to audit and understand
-  - Used by the Go community as the default choice when `net/http` routing (Go 1.22+ enhanced mux) is insufficient
-- **Manager API:** Use chi for the schedule CRUD REST API (manager service). The scheduler and executor services use WebSocket, not REST, for their hot paths.
-- **What NOT to use:**
-  - `gorilla/mux` -- archived/unmaintained since 2022; community has moved on
-  - `gin` -- faster benchmarks but brings its own `gin.Context` that breaks `net/http` compatibility and complicates middleware reuse
-  - `echo` v4/v5 -- similar to gin in wrapping `http.Handler`; v5 is not yet stable; echo's `echo.Context` is non-standard
-  - `net/http.ServeMux` alone -- Go 1.22 added method-based routing, but it still lacks middleware chaining, route groups, and URL parameter extraction at the level needed for a multi-tenant API
+**Why v1.21.1:** This is the latest stable release (Mar 4, 2025). v1.22.0 is in release-candidate status with experimental zstd support -- avoid RC versions in production infrastructure. v1.21.1 fixes a performance regression from v1.21.0 and an iOS build issue.
+
+**Why Prometheus client over alternatives:**
+
+- **Industry standard.** Prometheus is the metrics backend for 90%+ of Go infrastructure services. The client library is maintained by the Prometheus team itself.
+- **Zero-config scraping.** Expose `promhttp.Handler()` on `/metrics`, point Prometheus at it. No collector agent, no push gateway required for the common case.
+- **Label-based dimensionality.** tick-engine needs metrics partitioned by `tenant_id`, `partition_id`, `schedule_type`, `state` -- Prometheus labels handle this natively.
+- **promauto for registration.** `promauto.NewHistogramVec(...)` auto-registers with the default registry, eliminating manual `MustRegister()` calls.
+- **pgxpool stats integration.** The existing `pgxpool.Pool.Stat()` method returns connection pool metrics (acquired, idle, total, wait count/duration) that can be exported via a custom Prometheus Collector.
+
+**What NOT to use:**
+
+- **OpenTelemetry metrics directly** -- OTel metrics SDK is GA but adds significant complexity (meter provider, exporter, view configuration). For a system that exports to Prometheus anyway, use the Prometheus client directly. If OTel collection is needed later, use the Prometheus-to-OTLP bridge.
+- **expvar** -- too primitive; no labels, no histograms, no Prometheus compatibility.
+- **StatsD/Datadog client** -- vendor-specific push model. Prometheus pull model is simpler for infrastructure.
+
+**Metrics to instrument (from PROJECT.md requirements):**
+
+```go
+// Package metrics defines all Prometheus metrics for tick-engine.
+package metrics
+
+import (
+    "github.com/prometheus/client_golang/prometheus"
+    "github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+// Scheduler metrics
+var (
+    DueLag = promauto.NewHistogramVec(prometheus.HistogramOpts{
+        Namespace: "tick_engine",
+        Name:      "due_lag_seconds",
+        Help:      "Delay from scheduled fire time to actual materialization",
+        Buckets:   []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60},
+    }, []string{"tenant_id", "partition_id"})
+
+    JobLatency = promauto.NewHistogramVec(prometheus.HistogramOpts{
+        Namespace: "tick_engine",
+        Name:      "job_latency_seconds",
+        Help:      "End-to-end job execution latency from queued to completed",
+        Buckets:   prometheus.DefBuckets,
+    }, []string{"tenant_id", "handler_ref"})
+
+    RetryTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+        Namespace: "tick_engine",
+        Name:      "retry_total",
+        Help:      "Total retry attempts",
+    }, []string{"tenant_id", "outcome"}) // outcome: retried, exhausted
+
+    MisfireTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+        Namespace: "tick_engine",
+        Name:      "misfire_total",
+        Help:      "Total misfired occurrences by policy applied",
+    }, []string{"tenant_id", "policy"})
+
+    LeaseChurn = promauto.NewCounterVec(prometheus.CounterOpts{
+        Namespace: "tick_engine",
+        Name:      "lease_churn_total",
+        Help:      "Partition lease acquisitions and releases",
+    }, []string{"partition_id", "event"}) // event: acquired, released, expired
+
+    WheelDepth = promauto.NewGaugeVec(prometheus.GaugeOpts{
+        Namespace: "tick_engine",
+        Name:      "wheel_depth",
+        Help:      "Number of items currently in the memory time wheel",
+    }, []string{"partition_id"})
+
+    QueueDepth = promauto.NewGaugeVec(prometheus.GaugeOpts{
+        Namespace: "tick_engine",
+        Name:      "queue_depth",
+        Help:      "Number of jobs by state",
+    }, []string{"tenant_id", "state"})
+
+    WSConnections = promauto.NewGauge(prometheus.GaugeOpts{
+        Namespace: "tick_engine",
+        Name:      "ws_connections_active",
+        Help:      "Number of active WebSocket executor connections",
+    })
+
+    BackpressureEvents = promauto.NewCounterVec(prometheus.CounterOpts{
+        Namespace: "tick_engine",
+        Name:      "backpressure_events_total",
+        Help:      "Backpressure events by type",
+    }, []string{"tenant_id", "type"}) // type: throttled, shed, queued
+)
+```
+
+**Integration with chi router:**
+
+```go
+import "github.com/prometheus/client_golang/prometheus/promhttp"
+
+// In NewRouter(), outside /v1 group (no tenant auth required):
+r.Handle("/metrics", promhttp.Handler())
+```
+
+No chi-specific middleware wrapper is needed. The `promhttp.Handler()` is a standard `http.Handler` that chi accepts directly. For per-route HTTP metrics, write a simple chi middleware (15 lines) that observes request duration and status code -- avoid third-party chi-prometheus middleware packages which add unnecessary dependencies for thin wrappers.
 
 ---
 
-## 5. WebSocket Library
+### 3. Time Wheel: Custom Implementation (no library)
 
-### coder/websocket (`github.com/coder/websocket`) -- v1.8.14+
+| Field | Value |
+|-------|-------|
+| **Module** | None -- custom code in `internal/scheduler/wheel.go` |
+| **Version** | N/A |
+| **Purpose** | Per-partition in-memory timer for O(1) occurrence firing at 1-second resolution |
+| **Confidence** | HIGH |
 
-- **Version:** v1.8.14 (Sep 5, 2025; likely newer available)
-- **Confidence:** HIGH
-- **Rationale:** This is the successor to `nhooyr.io/websocket`, now maintained by Coder. It is the recommended WebSocket library for Go in 2025:
-  - Built on `net/http` -- works with any HTTP server/mux including chi
-  - Supports `context.Context` for cancellation and timeouts (critical for graceful shutdown and drain)
-  - Concurrent-safe reads and writes (the executor connection model requires concurrent push-hints and pull-claims)
-  - Automatic ping/pong with configurable intervals (required for executor heartbeats)
-  - Compression support via `permessage-deflate` (reduces bandwidth for large job payloads)
-  - Clean API: `Dial()` for client, `Accept()` for server, `Read()`/`Write()` for messages
-  - ISC license (permissive)
-- **Usage in tick-engine:**
-  - **Scheduler service:** Accepts WebSocket connections from executors. Sends push-hints (job available notifications) and control commands (pause, drain, rebalance, throttle).
-  - **Executor (client):** Maintains persistent WebSocket connection to scheduler. Receives hints, pulls jobs from DB, reports results.
-  - **Connection management:** Use a connection registry per partition. On partition rebalance, drain connections for old partition assignments.
-- **What NOT to use:**
-  - `gorilla/websocket` -- archived since 2022. While still functional, it lacks `context.Context` support, has no concurrent write safety, and receives no security patches. Many tutorials still reference it; ignore them.
-  - `gobwas/ws` -- low-level, requires manual frame handling. Only justified for extreme performance (100k+ concurrent connections per node). tick-engine targets hundreds of executor connections, not hundreds of thousands.
-  - Raw `net` TCP -- unnecessarily low-level; loses HTTP upgrade, TLS, and proxy compatibility
+**Why custom, not a library:**
+
+Evaluated the Go timing wheel ecosystem:
+
+- **RussellLuo/timingwheel** -- Kafka-inspired, ~500 stars. Generic timer wheel with DelayQueue. Does not support per-partition isolation, DB-backed rebuild, or promotion window concept. Would require wrapping in so much adapter code that the wheel itself becomes incidental.
+- **ankur-anand/taskwheel** -- Newer, O(1) per tick. Same problem: generic timer, no partition awareness, no rebuild-from-DB.
+- **thinkgos/timer** -- Unlimited hierarchy, DelayQueue-driven advancement. Closest to what's needed but still generic.
+
+tick-engine's time wheel has three domain-specific requirements that no library satisfies:
+
+1. **Per-partition isolation.** Each leased partition owns a separate wheel instance. On partition rebalance, wheels are created/destroyed with the partition lifecycle.
+2. **DB minute-bucket promotion.** A background goroutine queries `occurrences WHERE bucket_minute BETWEEN now AND now + promotion_window` and loads them into the wheel. This is tick-engine's specific query pattern.
+3. **Rebuild on rebalance.** When a node acquires a partition, it rebuilds the wheel from DB state, reconciling any in-flight jobs. This requires domain knowledge of job states.
+
+**Implementation is small:** A hierarchical timing wheel with 1-second granularity, 3600 slots (1 hour), and a promotion loop is approximately 150-200 lines of Go. The data structure is a circular array of linked lists -- standard CS, not library-worthy complexity.
+
+**What the implementation needs from existing stack:**
+
+- `pgxpool.Pool` for DB queries (promotion, rebuild)
+- `slog.Logger` for structured logging of promotion/rebuild events
+- `context.Context` for cancellation on partition loss
 
 ---
 
-## 6. Time Wheel Implementation
+### 4. DAG Runtime Resolution: Custom Implementation (no library)
 
-### Custom implementation (no external library)
+| Field | Value |
+|-------|-------|
+| **Module** | None -- custom code in `internal/resolver/` |
+| **Version** | N/A |
+| **Purpose** | Runtime dependency resolution for job DAGs with all/any/threshold patterns |
+| **Confidence** | HIGH |
 
-- **Confidence:** HIGH
-- **Rationale:** There is no widely adopted, production-quality hierarchical time wheel library in the Go ecosystem as of 2025. The available options (`RussellLuo/timingwheel`, `antlabs/timer`) are either:
-  - Low star counts with no production users at scale
-  - API designs that don't match tick-engine's per-partition ownership model
-  - Missing features like wheel rebuild-from-DB and partition-scoped isolation
+**Why custom:**
 
-  tick-engine's time wheel has specific requirements that make a custom implementation the right choice:
-  - **Per-partition isolation:** Each partition owns its own wheel segment. No shared state across partitions.
-  - **DB-backed rebuild:** On partition rebalance, the wheel must be reconstructable from DB minute-buckets. This is not a generic timer feature.
-  - **1-second tick resolution:** A simple slot array with 3600 slots (1 hour of seconds) per partition is sufficient. This is ~50 lines of code, not a library.
-  - **Promotion from DB:** A background goroutine loads the next N minutes of occurrences from DB into the memory wheel. This is domain-specific logic, not reusable timer behavior.
+The existing v1.0 codebase already has DAG cycle detection at definition time (`internal/service/dag.go`). Runtime resolution is the complementary runtime component that evaluates whether a dependent job's prerequisites are met.
 
-- **Implementation approach:**
-  ```
-  type TimeWheel struct {
-      slots    [3600]*list.List  // 1 hour of 1-second slots
-      current  int               // current slot index
-      baseTime time.Time         // time corresponding to slot 0
+The resolution logic is domain-specific:
+
+- **all** -- all upstream jobs must complete successfully
+- **any** -- at least one upstream job must complete successfully
+- **threshold** -- at least N of M upstream jobs must complete successfully
+
+This is not a graph library problem. It is a state-machine evaluation: query `dependency_states` table, count completed/failed/pending, compare against the dependency pattern. The algorithm is 30-50 lines of code.
+
+**What NOT to use:**
+
+- Generic DAG libraries (`souleb/dag`, `heimdalr/dag`) -- these provide graph construction and traversal. tick-engine already has graph construction (definition time). Runtime resolution is a DB query + counting logic, not graph traversal.
+- Workflow engines (Temporal SDK, Cadence) -- massively over-scoped. tick-engine IS the scheduler; embedding another scheduler's SDK would create circular dependencies in purpose.
+
+**Integration points:**
+
+- Extends existing `internal/service/dag.go` (cycle detection) with `internal/resolver/resolver.go` (runtime evaluation)
+- Queries `dependency_states` table via new repository methods
+- Called by the Dispatcher before executing a dependent job
+- Updates `dependency_states` when upstream jobs complete
+
+---
+
+### 5. Structured Logging Enhancements: stdlib log/slog (no new dependency)
+
+| Field | Value |
+|-------|-------|
+| **Module** | None -- stdlib `log/slog` already in use |
+| **Version** | Go 1.25 stdlib |
+| **Purpose** | Add correlation fields (tenant_id, schedule_id, job_id, run_id) to all log lines |
+| **Confidence** | HIGH |
+
+**No new dependency needed.** The codebase already uses `log/slog` with JSON handler. v1.1 adds structured correlation by creating scoped loggers:
+
+```go
+// Create a scoped logger for a job execution context:
+logger := slog.With(
+    "tenant_id", tenantID,
+    "schedule_id", scheduleID,
+    "job_id", jobID,
+    "run_id", runID,
+    "partition_id", partitionID,
+)
+logger.Info("job dispatched via websocket")
+// Output: {"time":"...","level":"INFO","msg":"job dispatched via websocket",
+//          "tenant_id":"...","schedule_id":"...","job_id":"...","run_id":"...","partition_id":"..."}
+```
+
+**Pattern for middleware correlation:**
+
+```go
+// HTTP middleware injects request_id and tenant_id into context logger:
+func CorrelationMiddleware(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        logger := slog.With(
+            "request_id", r.Header.Get("X-Request-ID"),
+            "tenant_id", r.Header.Get("X-Tenant-ID"),
+        )
+        ctx := ContextWithLogger(r.Context(), logger)
+        next.ServeHTTP(w, r.WithContext(ctx))
+    })
+}
+```
+
+**What NOT to add:**
+
+- **zap** -- unnecessary; slog is sufficient and already in use. Adding zap would create two logging paths.
+- **OpenTelemetry slog bridge (otelslog)** -- adds OTel dependency for log-trace correlation. Defer until tracing is implemented. slog's `InfoContext(ctx, ...)` already propagates context; the bridge can be added later without code changes.
+- **logrus** -- legacy; slog supersedes it.
+
+---
+
+### 6. History API, Backpressure, Control Plane, Data Retention: No New Dependencies
+
+These features are built entirely on existing stack components:
+
+#### History API
+
+- **Stack:** chi router (existing) + pgx queries (existing) + response/pagination helpers (existing in `internal/api/response/`)
+- **Implementation:** New `handler.HistoryHandler` with `GET /v1/jobs` and `GET /v1/runs` endpoints. Cursor-based pagination using existing `response.Pagination` pattern. Filter by tenant, schedule, state, time range.
+- **No new dependency.** This is a CRUD read layer over existing `jobs` and `runs` tables.
+
+#### Backpressure Handling
+
+- **Stack:** `golang.org/x/time/rate` (already in go.mod v0.14.0) + channel-based semaphore (already in Dispatcher)
+- **Implementation:** The Dispatcher already implements backpressure via semaphore (`sem chan struct{}`). v1.1 extends this with:
+  - Per-tenant token bucket using `rate.Limiter` (already available)
+  - Saturation detection: when semaphore is >80% full, signal backpressure to WebSocket connections
+  - Overflow policy: shed (reject), queue (buffer), or throttle (slow down push-hints)
+- **No new dependency.** `golang.org/x/time/rate` is already imported.
+
+#### Control Plane Commands
+
+- **Stack:** WebSocket (new, gorilla/websocket above) + JSON message protocol (stdlib `encoding/json`)
+- **Implementation:** Define a message envelope type with command discriminator:
+  ```go
+  type ControlMessage struct {
+      Type    string          `json:"type"`    // "pause", "resume", "drain", "rebalance", "throttle"
+      Payload json.RawMessage `json:"payload"`
   }
   ```
-  - `Add(scheduledTime, occurrence)` -- computes slot index, appends to slot's list
-  - `Tick()` -- advances current, returns all items in the new slot
-  - `Rebuild(occurrences []Occurrence)` -- clears and repopulates from DB query
-  - Wrap in a `PartitionWheel` that maps `partitionID -> *TimeWheel`
+  Sent from scheduler to executors over the WebSocket write pump. Executors handle by adjusting local state (stop pulling, drain in-flight, adjust rate).
+- **No new dependency.** JSON encoding + WebSocket transport.
 
-- **What NOT to use:**
-  - `time.AfterFunc` / `time.Timer` per occurrence -- O(n) timers overwhelm the runtime scheduler at 1000 QPS. The time wheel provides O(1) insert and O(1) tick.
-  - External timer libraries -- they add a dependency for code that must be tightly coupled to the partition lifecycle and DB promotion logic anyway
-  - Redis-based delay queues (e.g., `ZRANGEBYSCORE`) -- explicitly out of scope per PROJECT.md
+#### Data Retention with TTL
 
----
-
-## 7. Cron Expression Parsing
-
-### robfig/cron v3 (`github.com/robfig/cron/v3`) -- v3.0.1
-
-- **Version:** v3.0.1 (stable since Jan 2020; no breaking changes expected)
-- **Confidence:** HIGH
-- **Rationale:** This is the undisputed standard for cron expression parsing in Go. Every Go scheduling project uses it. Key features:
-  - Standard 5-field cron expressions and optional seconds field
-  - `cron.ParseStandard()` for 5-field, `cron.NewParser(cron.SecondOptional | ...)` for custom formats
-  - `Schedule.Next(time.Time) time.Time` -- exactly the interface needed for occurrence materialization
-  - Timezone-aware scheduling via `cron.WithLocation()`
-  - Zero external dependencies
-- **Usage:** Use ONLY the parser/`Schedule` interface for computing `next_fire_time`. Do NOT use the `cron.Cron` scheduler (the runner that manages goroutines). tick-engine has its own materialization loop and time wheel; it only needs the math.
-- **What NOT to use:**
-  - `cron.Cron` (the scheduler component of the same library) -- tick-engine IS the scheduler; using cron's built-in runner would create conflicting scheduling loops
-  - `adhocore/gronx` -- alternative parser, but less battle-tested and fewer adopters
-  - Custom cron parser -- cron expression parsing has subtle edge cases (DST transitions, February 29, etc.) that robfig/cron handles correctly
+- **Stack:** PostgreSQL (existing) + goose migrations (existing) + pgx scheduled queries (existing)
+- **Implementation:** Two approaches, both using existing stack:
+  1. **Partition-based retention (preferred for high volume):** Range-partition `jobs` and `runs` tables by `created_at` month. Drop old partitions via a retention goroutine. Requires goose migration to convert existing tables to partitioned tables.
+  2. **DELETE-based retention (simpler, fine for moderate volume):** A background goroutine runs `DELETE FROM jobs WHERE state IN ('completed','failed') AND updated_at < now() - interval '$TTL'` periodically. Use `LIMIT` to bound each batch.
+  - Dead-letter archival: Move expired dead-letter entries to a `dead_letters_archive` table or delete after configurable retention.
+- **No new dependency.** PostgreSQL's native partitioning + scheduled deletes via Go goroutine.
 
 ---
 
-## 8. Configuration Management
+## Recommended Stack
 
-### koanf v2 (`github.com/knadh/koanf/v2`) -- v2.3.2
+### New Dependencies (v1.1 additions)
 
-- **Version:** v2.3.2 (Jan 25, 2026)
-- **Confidence:** MEDIUM-HIGH
-- **Rationale:** koanf is the modern replacement for Viper in Go projects that need multi-source configuration without Viper's heavy dependency tree. Advantages:
-  - Providers: file (YAML/TOML/JSON), environment variables, command-line flags
-  - Clean merge semantics (env overrides file overrides defaults)
-  - Struct unmarshalling with `mapstructure` tags
-  - Minimal dependencies compared to Viper
-  - No global state -- multiple koanf instances for different config scopes
-- **tick-engine config needs:** Lease TTL, promotion window, tick interval, batch sizes, DB connection string, WebSocket listen address, tenant defaults, partition count. koanf handles all of these with environment variable override for container deployment.
-- **Alternative:** `spf13/viper` v1.21.0 is still viable and more widely known, but its dependency tree is significantly larger (pulls in `fsnotify`, `pflag`, `mapstructure`, `hcl`, etc.). For a new project, koanf is cleaner.
-- **What NOT to use:**
-  - Hand-rolled `os.Getenv()` -- doesn't scale to 20+ config knobs with defaults, validation, and structured access
-  - `envconfig` alone -- fine for 12-factor apps but lacks file-based config and merge semantics needed for operator tuning guides
+| Technology | Version | Purpose | Why Recommended |
+|------------|---------|---------|-----------------|
+| gorilla/websocket | v1.5.3 | Scheduler-executor WebSocket transport | Battle-tested, unarchived, chi-compatible, matches serialized write-pump pattern |
+| prometheus/client_golang | v1.21.1 | Operational metrics export | Industry standard, label-based dimensionality, native Go, zero-config scraping |
 
----
+### Custom Implementations (no external dependency)
 
-## 9. Testing Framework
-
-### Standard library `testing` + testify v1.11.1
-
-- **Version:** testify v1.11.1 (Aug 27, 2025)
-- **Confidence:** HIGH
-- **Rationale:** Go's built-in `testing` package is the foundation. testify adds assertions and mocking that reduce boilerplate:
-  - `assert` -- readable assertions: `assert.Equal(t, expected, actual)` vs manual `if` checks
-  - `require` -- assertions that stop the test on failure (critical for setup steps)
-  - `suite` -- test suites with `SetupTest`/`TeardownTest` for database-backed integration tests
-  - `mock` -- interface mocking for unit tests of service layers
-- **What NOT to use:**
-  - `gocheck` -- abandoned
-  - `ginkgo`/`gomega` -- BDD-style testing is not idiomatic Go; adds significant cognitive overhead for contributors
-  - `goconvey` -- same BDD concern; additionally its web UI encourages testing patterns that don't compose well with CI
-
-### testcontainers-go (`github.com/testcontainers/testcontainers-go`) -- v0.40.0+
-
-- **Version:** v0.40.0 (Nov 6, 2025; likely newer available)
-- **Confidence:** HIGH
-- **Rationale:** Integration tests for tick-engine MUST run against real PostgreSQL. testcontainers-go spins up ephemeral Docker containers:
-  - `testcontainers.GenericContainer` with `postgres:16-alpine` image
-  - Automatic port mapping and connection string generation
-  - Container cleanup on test completion
-  - Supports parallel test execution with isolated containers
-  - PostgreSQL module available: `github.com/testcontainers/testcontainers-go/modules/postgres`
-- **Usage:** Create a shared `TestDB(t *testing.T) *pgxpool.Pool` helper that starts a PostgreSQL container, runs goose migrations, and returns a connection pool. Use `t.Cleanup()` for teardown.
-- **What NOT to use:**
-  - SQLite in-memory for testing -- PostgreSQL-specific features (advisory locks, `FOR UPDATE SKIP LOCKED`, `COPY`, `LISTEN/NOTIFY`) cannot be tested
-  - Shared test database -- creates test interference and ordering dependencies
-  - Mocking the entire database layer -- misses query bugs, schema mismatches, and transaction semantics
-
-### uber-go/mock (`go.uber.org/mock`) -- v0.6.0
-
-- **Version:** v0.6.0 (Aug 18, 2025)
-- **Confidence:** MEDIUM-HIGH
-- **Rationale:** Code-generated mocks for Go interfaces. Successor to `golang/mock` (which is archived). Use for unit-testing service layers that depend on repository interfaces.
-  - `mockgen` generates type-safe mock implementations
-  - Expectation-based assertions (`EXPECT().Method().Return()`)
-  - Works with `go generate` for CI integration
-- **When to use:** Mock repository interfaces when testing scheduler logic, dependency resolver logic, or executor retry logic in isolation. Do NOT mock pgx directly.
-- **What NOT to use:**
-  - `golang/mock` -- archived; uber-go/mock is the maintained fork
-  - `testify/mock` -- functional but less type-safe than generated mocks; manual mock implementations are error-prone for interfaces with many methods
+| Component | Location | Purpose | Why Custom |
+|-----------|----------|---------|------------|
+| Time wheel | `internal/scheduler/wheel.go` | Per-partition O(1) timer | Domain-specific: partition isolation, DB promotion, rebuild on rebalance |
+| DAG resolver | `internal/resolver/` | Runtime dependency evaluation | Domain-specific: all/any/threshold patterns, state-machine counting |
+| Correlation logging | `internal/observability/logging.go` | Structured log fields | stdlib slog.With() is sufficient; no library needed |
+| History API | `internal/api/handler/history.go` | Job/run query endpoints | CRUD reads over existing tables with existing chi/pgx stack |
+| Backpressure | `internal/dispatch/backpressure.go` | Tenant-aware load shedding | Extends existing semaphore + golang.org/x/time/rate already in go.mod |
+| Control plane | `internal/transport/control.go` | Pause/resume/drain/rebalance commands | JSON messages over WebSocket, no special protocol needed |
+| Data retention | `internal/storage/retention.go` | TTL cleanup for completed runs/jobs | PostgreSQL DELETE with LIMIT or partition drops, scheduled by Go goroutine |
 
 ---
 
-## 10. Observability
+## Installation
 
-### Logging: `log/slog` (stdlib)
-
-- **Version:** Go 1.21+ stdlib (stable)
-- **Confidence:** HIGH
-- **Rationale:** `log/slog` is the standard structured logging interface in Go since 1.21. For a new project in 2025, there is no reason to add an external dependency:
-  - JSON handler for production: `slog.NewJSONHandler(os.Stdout, nil)`
-  - Text handler for development: `slog.NewTextHandler(os.Stderr, nil)`
-  - Structured attributes: `slog.Info("job dispatched", "job_id", jobID, "tenant_id", tenantID, "partition", partitionID)`
-  - `slog.With()` for creating child loggers with bound context (attach tenant_id, partition_id to all logs in a scope)
-  - Context-aware: `slog.InfoContext(ctx, ...)` propagates trace IDs
-- **What NOT to use:**
-  - `go.uber.org/zap` -- excellent library (v1.27.1) but unnecessary for a new project. slog provides the same structured logging with zero dependencies. If you later need zap's performance (benchmarked faster at extreme throughput), you can plug a zap handler behind the slog interface.
-  - `logrus` -- effectively legacy; structured logging, but slog supersedes it
-  - `zerolog` -- same argument as zap; only justified if slog's allocation profile becomes a measured bottleneck
-
-### Metrics: Prometheus client (`github.com/prometheus/client_golang`) -- v1.23.2
-
-- **Version:** v1.23.2 (Sep 5, 2025)
-- **Confidence:** HIGH
-- **Rationale:** Prometheus is the de facto standard for Go service metrics. The client library provides:
-  - Counter, Gauge, Histogram, Summary metric types
-  - `promhttp.Handler()` for `/metrics` endpoint
-  - Labels for multi-dimensional metrics (tenant_id, partition_id, schedule_type)
-  - Collector interface for custom metrics (pool stats from pgxpool, wheel depth)
-- **tick-engine metrics to instrument:**
-  - `tick_engine_due_lag_seconds` (histogram) -- delay from scheduled_time to actual materialization
-  - `tick_engine_job_latency_seconds` (histogram) -- end-to-end job execution latency
-  - `tick_engine_retry_total` (counter, labels: tenant, outcome)
-  - `tick_engine_misfire_total` (counter, labels: tenant, policy)
-  - `tick_engine_lease_churn_total` (counter, labels: partition)
-  - `tick_engine_wheel_depth` (gauge, labels: partition) -- items in memory wheel
-  - `tick_engine_queue_depth` (gauge, labels: tenant, state) -- jobs by state
-  - `tick_engine_ws_connections` (gauge) -- active WebSocket executor connections
-  - `tick_engine_pgxpool_*` (gauges) -- connection pool stats from `pgxpool.Stat()`
-- **What NOT to use:**
-  - OpenTelemetry metrics alone -- OTel metrics are stable but Prometheus is the collection backend for 90%+ of Go infrastructure. Use Prometheus client directly and export via OTel collector if needed.
-  - StatsD / Datadog client -- vendor-specific; Prometheus is vendor-neutral
-  - `expvar` -- too primitive for labeled metrics
-
-### Tracing: OpenTelemetry (`go.opentelemetry.io/otel`) -- v1.40.0
-
-- **Version:** v1.40.0 (Feb 2, 2026)
-- **Confidence:** HIGH
-- **Rationale:** OpenTelemetry is the industry standard for distributed tracing. The Go SDK is stable (traces and metrics both GA). For tick-engine:
-  - Trace the full chain: schedule creation -> occurrence materialization -> job dispatch -> executor run -> completion
-  - Propagate trace context through WebSocket messages (inject `traceparent` header into push-hints)
-  - Span attributes: `tenant_id`, `schedule_id`, `job_id`, `run_id`, `partition_id`
-  - Exporters: OTLP (to Jaeger, Grafana Tempo, or any OTel-compatible backend)
-  - pgx integration: `github.com/jackc/pgx/v5` supports `QueryTracer` interface -- implement with OTel spans for DB query visibility
-- **Packages to use:**
-  - `go.opentelemetry.io/otel` -- API
-  - `go.opentelemetry.io/otel/sdk/trace` -- SDK
-  - `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` -- OTLP gRPC exporter
-  - `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` -- HTTP middleware for chi
-- **What NOT to use:**
-  - Jaeger client library directly -- deprecated in favor of OTel
-  - Zipkin client -- same; OTel is the convergence point
-  - Custom trace ID propagation -- use W3C `traceparent` standard via OTel
-
----
-
-## 11. Additional Libraries
-
-### ID Generation: ULID (`github.com/oklog/ulid/v2`) -- v2.1.1
-
-- **Version:** v2.1.1 (Apr 13, 2024; stable)
-- **Confidence:** HIGH
-- **Rationale:** ULIDs are lexicographically sortable, time-ordered, and 128-bit. Ideal for job_id, run_id, occurrence_id:
-  - Time-ordered: enables efficient range queries and natural ordering
-  - Shorter string representation than UUID (26 chars vs 36)
-  - Monotonic generation within same millisecond via `ulid.Monotonic()`
-  - Compatible with PostgreSQL `bytea` or `char(26)` columns
-- **What NOT to use:**
-  - UUID v4 -- random, not sortable, poor index locality for time-series queries
-  - UUID v7 -- viable alternative (time-ordered UUID), but Go stdlib lacks a v7 generator; would need `google/uuid` which added v7 support. ULID has a more established Go library.
-  - Auto-increment integers -- not suitable for distributed ID generation without coordination
-
-### Retry/Backoff: cenkalti/backoff v5 (`github.com/cenkalti/backoff/v5`) -- v5.0.3
-
-- **Version:** v5.0.3 (Jul 23, 2025)
-- **Confidence:** MEDIUM
-- **Rationale:** Provides exponential backoff with jitter for transient failure retry in internal components (DB reconnection, lease renewal retry, WebSocket reconnection). v5 uses generics for cleaner API.
-- **Note:** tick-engine's user-facing retry policies (per-job `RetryPolicy`) should be implemented as domain logic, not delegated to this library. Use cenkalti/backoff only for infrastructure-level retries.
-- **Alternative:** Implement a simple `backoff.Exponential()` inline -- it's ~20 lines of code. The library is a convenience, not a necessity.
-
-### JSON: `encoding/json` (stdlib) or `github.com/goccy/go-json`
-
-- **Version:** stdlib (Go 1.24+)
-- **Confidence:** MEDIUM-HIGH
-- **Rationale:** Job payloads are JSON. The stdlib `encoding/json` is sufficient for correctness. If payload serialization becomes a bottleneck at 1000 QPS, `goccy/go-json` is a drop-in replacement with 2-3x faster marshaling.
-- **Recommendation:** Start with stdlib. Profile before adding a dependency.
-
----
-
-## 12. Project Structure
-
-### Standard Go Layout
-
-Follow the official Go module layout for multi-binary projects:
-
-```
-tick-engine/
-    go.mod
-    go.sum
-    cmd/
-        manager/
-            main.go           # Manager service entry point
-        scheduler/
-            main.go           # Scheduler service entry point
-        executor/
-            main.go           # Executor service entry point (example/reference)
-    internal/
-        domain/
-            schedule.go       # ScheduleDefinition, ScheduleState types
-            job.go            # Job, JobState types
-            occurrence.go     # Occurrence types and dedupe logic
-            run.go            # Run types
-            dependency.go     # Dependency, DependencyState types
-            lease.go          # Lease, fencing token types
-            tenant.go         # Tenant, ResourcePolicy types
-            misfire.go        # MisfirePolicy enum and logic
-        scheduler/
-            loop.go           # Main scheduler tick loop
-            materializer.go   # Occurrence materialization
-            wheel.go          # Time wheel implementation
-            partition.go      # Partition manager (lease acquisition, renewal)
-            dispatcher.go     # Job dispatch coordinator
-        executor/
-            client.go         # WebSocket client for executor connections
-            handler.go        # Handler invocation and result reporting
-            retry.go          # Retry policy engine
-        resolver/
-            resolver.go       # Dependency resolution engine
-            state.go          # Dependency state machine
-        manager/
-            api.go            # REST API handlers (chi routes)
-            validation.go     # Schedule definition validation
-            dag.go            # DAG cycle detection
-        storage/
-            postgres.go       # pgxpool initialization and helpers
-            migrate.go        # goose migration runner
-            queries/          # SQL queries (or sqlc-generated code)
-            schedule_repo.go  # Schedule CRUD
-            job_repo.go       # Job queries (claim, state transition)
-            occurrence_repo.go
-            lease_repo.go     # Lease acquire, renew, release
-            audit_repo.go
-        transport/
-            ws_server.go      # WebSocket server (accept connections, manage registry)
-            ws_client.go      # WebSocket client (connect, reconnect, heartbeat)
-            protocol.go       # Message types for push-hint / pull-claim / control
-        config/
-            config.go         # koanf setup, struct definitions, defaults
-        observability/
-            metrics.go        # Prometheus metric definitions
-            tracing.go        # OTel tracer setup
-            logging.go        # slog configuration
-    migrations/
-        001_initial_schema.sql
-        002_indexes.sql
-    pkg/
-        client/
-            client.go         # Public SDK for creating schedules (manager API client)
-    deployments/
-        docker-compose.yml    # Local dev: PostgreSQL, Jaeger/Tempo
-        Dockerfile            # Multi-stage build
-    Makefile                  # build, test, lint, migrate targets
+```bash
+# New dependencies for v1.1 (add to existing go.mod)
+go get github.com/gorilla/websocket@v1.5.3
+go get github.com/prometheus/client_golang@v1.21.1
 ```
 
-### Key Conventions
-
-- **`internal/`** -- All business logic lives here. Prevents external imports of internal packages. This is the standard Go convention.
-- **`cmd/`** -- Each service binary gets its own `main.go`. Dependency injection happens here.
-- **`pkg/`** -- Only for code intended to be imported by external consumers (e.g., a client SDK).
-- **`internal/domain/`** -- Pure domain types with no external dependencies. State machines, enums, validation.
-- **`internal/storage/`** -- All database access. No database types leak into domain or service layers.
-- **`internal/transport/`** -- WebSocket protocol handling, message serialization. Decoupled from business logic.
-- **`migrations/`** -- Top-level for visibility. Run by goose on startup or via CI.
-- **No `src/` directory** -- Go projects do not use `src/`. The existing STRUCTURE.md references `src/` which is a TypeScript convention; this must be corrected for Go.
-
-### What NOT to do
-
-- Do not use the `golang-standards/project-layout` repository as a template -- it is not official and has been criticized by the Go team. Follow `go.dev/doc/modules/layout` instead.
-- Do not put Go code in a `src/` directory.
-- Do not create `models/`, `controllers/`, `services/` -- these are MVC patterns from other ecosystems. Go uses domain-oriented packages.
-- Do not use barrel files or `index.go` -- Go imports are explicit per-package.
+That is it. Two `go get` commands. Everything else is custom code or uses existing dependencies.
 
 ---
 
-## 13. Build and Development Tooling
+## Alternatives Considered
 
-### Linting: golangci-lint
+| Recommended | Alternative | Why Not |
+|-------------|-------------|---------|
+| gorilla/websocket v1.5.3 | coder/websocket v1.8.17 | gorilla is more battle-tested; coder/websocket's concurrent write safety is unnecessary for tick-engine's serialized write-pump pattern; gorilla's API is more widely understood |
+| gorilla/websocket v1.5.3 | gobwas/ws | Too low-level; requires manual frame handling; only justified at 100k+ connections per node |
+| prometheus/client_golang v1.21.1 | OpenTelemetry metrics SDK | OTel adds complexity (meter provider, exporter config) for the same Prometheus endpoint; use Prometheus client directly |
+| prometheus/client_golang v1.21.1 | VictoriaMetrics Go client | Less adoption; Prometheus client is the universal standard |
+| Custom time wheel | RussellLuo/timingwheel | No per-partition isolation, no DB promotion, no rebuild-from-DB; would need more wrapper code than the wheel itself |
+| Custom DAG resolver | Generic DAG library | Runtime resolution is state-machine counting (30-50 lines), not graph traversal; libraries add complexity for no value |
+| log/slog (stdlib) | uber-go/zap | zap would add a second logging path; slog is already in use and sufficient |
+| DELETE-based retention | pg_partman extension | pg_partman requires PostgreSQL extension installation (ops burden); DELETE with LIMIT is simpler and sufficient at tick-engine's scale |
 
-- **Confidence:** HIGH
-- **Rationale:** Standard Go meta-linter. Configure with `.golangci.yml` enabling: `errcheck`, `govet`, `staticcheck`, `unused`, `gosec`, `gocritic`, `goimports`.
+---
 
-### Code Generation: `go generate` + sqlc (optional)
+## What NOT to Add
 
-- **Confidence:** MEDIUM
-- **Rationale:** `sqlc` generates type-safe Go code from SQL queries. Excellent fit for tick-engine's many repository queries. Alternative: hand-written pgx queries with `pgx.RowToStructByName`. Evaluate both during initial implementation.
+| Avoid | Why | What to Do Instead |
+|-------|-----|-------------------|
+| OpenTelemetry SDK (tracing) | Adds 5+ transitive dependencies; tracing is not in v1.1 scope | Defer to v1.2; instrument with Prometheus metrics first |
+| gRPC | Explicitly out of scope per PROJECT.md | WebSocket for executor transport |
+| Redis | Explicitly out of scope per PROJECT.md; two-tier (memory + DB) is the design | Custom time wheel + PostgreSQL |
+| External timer library | Domain-specific requirements make generic libraries a poor fit | Custom 150-line time wheel |
+| chi-prometheus middleware | Thin wrapper adding a dependency for 15 lines of code | Write a simple chi middleware for HTTP request metrics |
+| zap/zerolog | slog is already in use; switching creates two logging paths | Extend slog with correlation fields via slog.With() |
+| testcontainers-go | Already recommended in v1.0 research; add when writing integration tests | Include in phase plan, not here |
+| Message queue (NATS, RabbitMQ) | WebSocket + DB is sufficient for push-hint/pull-claim | Control plane messages over WebSocket |
 
-### Makefile Targets
+---
 
-```makefile
-build:       go build ./cmd/...
-test:        go test ./...
-test-int:    go test -tags integration ./...
-lint:        golangci-lint run
-migrate:     go run ./cmd/migrate up
-generate:    go generate ./...
-docker:      docker compose up -d
+## Version Compatibility
+
+| Package | Compatible With | Notes |
+|---------|-----------------|-------|
+| gorilla/websocket v1.5.3 | Go 1.20+, chi v5, net/http | Upgrade handler works in any http.HandlerFunc |
+| prometheus/client_golang v1.21.1 | Go 1.22+, chi v5, net/http | promhttp.Handler() is a standard http.Handler; requires Go 1.22 minimum which tick-engine exceeds (Go 1.25) |
+| prometheus/client_golang v1.21.1 | pgx v5.8.0 | No direct interaction; pgxpool.Stat() values exported via custom Collector |
+| gorilla/websocket v1.5.3 | koanf v2.3.2 | No interaction; WebSocket config (buffer sizes, timeouts) loaded via koanf |
+
+---
+
+## Integration Points with Existing Stack
+
+### WebSocket + chi Router
+
+gorilla/websocket upgrades happen inside standard `http.HandlerFunc` handlers registered on the chi router. The WebSocket endpoint lives alongside REST endpoints:
+
+```
+/v1/schedules/...    -- REST API (existing chi routes)
+/v1/dead-letters/... -- REST API (existing chi routes)
+/ws/executor         -- WebSocket upgrade (new gorilla/websocket handler)
+/health              -- Health check (existing)
+/ready               -- Readiness probe (existing)
+/metrics             -- Prometheus metrics (new promhttp.Handler())
 ```
 
----
+### Prometheus + pgxpool
 
-## 14. Version Matrix Summary
+Export pool stats by implementing `prometheus.Collector` that reads `pgxpool.Pool.Stat()`:
 
-| Component | Library | Version | Confidence |
-|-----------|---------|---------|------------|
-| Language | Go | 1.24+ | HIGH |
-| PostgreSQL driver | jackc/pgx/v5 | v5.8.0 | HIGH |
-| Connection pool | pgxpool (in pgx) | v5.8.0 | HIGH |
-| Migrations | pressly/goose/v3 | v3.26.0 | HIGH |
-| HTTP router | go-chi/chi/v5 | v5.2.5 | HIGH |
-| WebSocket | coder/websocket | v1.8.14+ | HIGH |
-| Time wheel | Custom | N/A | HIGH |
-| Cron parsing | robfig/cron/v3 | v3.0.1 | HIGH |
-| Configuration | knadh/koanf/v2 | v2.3.2 | MEDIUM-HIGH |
-| Assertions | stretchr/testify | v1.11.1 | HIGH |
-| Integration tests | testcontainers-go | v0.40.0+ | HIGH |
-| Mock generation | uber-go/mock | v0.6.0 | MEDIUM-HIGH |
-| Logging | log/slog (stdlib) | Go 1.21+ | HIGH |
-| Metrics | prometheus/client_golang | v1.23.2 | HIGH |
-| Tracing | opentelemetry-go | v1.40.0 | HIGH |
-| ID generation | oklog/ulid/v2 | v2.1.1 | HIGH |
-| Retry/backoff | cenkalti/backoff/v5 | v5.0.3 | MEDIUM |
+```go
+type PoolStatsCollector struct {
+    pool *pgxpool.Pool
+    // gauge descriptors for acquired, idle, total, max connections
+}
 
----
+func (c *PoolStatsCollector) Collect(ch chan<- prometheus.Metric) {
+    stat := c.pool.Stat()
+    // emit gauges for stat.AcquiredConns(), stat.IdleConns(), etc.
+}
+```
 
-## 15. Decisions Deferred
+### Prometheus + Existing Dispatcher
 
-| Decision | When to Decide | Options |
-|----------|---------------|---------|
-| sqlc vs hand-written queries | During storage layer implementation | sqlc for type safety vs pgx.RowTo for flexibility |
-| goccy/go-json vs stdlib | After profiling payload serialization | Switch only if measured bottleneck |
-| Separate resolver service vs co-located | During scheduler implementation | Start co-located, extract if CPU-bound |
-| Rate limiting library | During backpressure implementation | `golang.org/x/time/rate` (stdlib-adjacent) |
-| API documentation | After manager API stabilizes | go-swagger or oapi-codegen from OpenAPI spec |
+Instrument the existing `Dispatcher.Dispatch()` and `processResult()` methods by calling `metrics.JobLatency.Observe()`, `metrics.RetryTotal.Inc()`, etc. at state transition points. No structural changes to the Dispatcher -- just add metric calls alongside existing `slog` calls.
+
+### WebSocket + Existing Dispatcher
+
+The Dispatcher currently accepts `DispatchRequest` structs and executes handlers in-process. v1.1 adds a WebSocket dispatch path:
+
+1. Materializer creates a job (existing flow)
+2. Instead of in-process Dispatch, send a push-hint over WebSocket to the target executor
+3. Executor receives hint, pulls job from DB via `SELECT FOR UPDATE SKIP LOCKED` (existing pattern)
+4. Executor runs handler, reports result to DB (existing run/job state transitions)
+5. Scheduler observes completion via DB poll or WebSocket ack
+
+The existing `Dispatcher` interface remains; a new `WSDispatcher` adapter wraps WebSocket communication while the DB remains authoritative for state.
 
 ---
 
-## 16. Confidence Level Definitions
+## Sources
 
-- **HIGH:** Industry consensus, battle-tested at scale, no credible alternative for this use case. Use without further evaluation.
-- **MEDIUM-HIGH:** Strong choice with minor alternatives. Proceed unless specific project constraint conflicts.
-- **MEDIUM:** Reasonable choice but alternatives exist with different tradeoffs. Revisit if early implementation reveals friction.
-- **LOW:** Speculative; needs proof-of-concept before committing.
+- [gorilla/websocket GitHub](https://github.com/gorilla/websocket) -- confirmed unarchived, v1.5.3 available, actively maintained
+- [gorilla/websocket pkg.go.dev](https://pkg.go.dev/github.com/gorilla/websocket) -- API docs, Upgrader pattern
+- [coder/websocket GitHub](https://github.com/coder/websocket) -- evaluated as alternative, v1.8.17
+- [Prometheus client_golang GitHub](https://github.com/prometheus/client_golang) -- v1.21.1 stable release (Mar 4, 2025)
+- [Prometheus client_golang releases](https://github.com/prometheus/client_golang/releases) -- version history, v1.22.0-rc.0 in pre-release
+- [promauto pkg.go.dev](https://pkg.go.dev/github.com/prometheus/client_golang/prometheus/promauto) -- auto-registration API
+- [promhttp pkg.go.dev](https://pkg.go.dev/github.com/prometheus/client_golang/prometheus/promhttp) -- HTTP handler for metrics endpoint
+- [Go slog blog post](https://go.dev/blog/slog) -- official structured logging guide
+- [Better Stack slog guide](https://betterstack.com/community/guides/logging/logging-in-go/) -- context-aware logging patterns
+- [RussellLuo/timingwheel](https://github.com/RussellLuo/timingwheel) -- evaluated, rejected for domain-specific reasons
+- [PostgreSQL partitioning docs](https://www.postgresql.org/docs/current/ddl-partitioning.html) -- partition-based retention strategy
+- [Data Egret retention strategies](https://dataegret.com/2025/05/data-archiving-and-retention-in-postgresql-best-practices-for-large-datasets/) -- PostgreSQL data retention best practices 2025
+- [WebSocket in 2025 Go Forum](https://forum.golangbridge.org/t/websocket-in-2025/38671) -- community consensus on gorilla vs coder/websocket
 
 ---
 
-*Research completed: 2026-02-21*
-*Versions verified against pkg.go.dev as of research date*
-*Next step: Feed into roadmap creation for tick-engine v1 implementation*
+*Stack research for: tick-engine v1.1 Runtime Engine*
+*Researched: 2026-02-24*
+*Delta from v1.0: +2 dependencies (gorilla/websocket, prometheus/client_golang), 0 changed, 0 removed*

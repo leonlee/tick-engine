@@ -1,233 +1,216 @@
 # Project Research Summary
 
-**Project:** tick-engine
-**Domain:** Distributed scheduling system (Go / PostgreSQL / WebSocket)
-**Researched:** 2026-02-21
+**Project:** tick-engine v1.1 Runtime Engine
+**Domain:** Distributed scheduling system — runtime execution layer additions to an existing 17.8k LOC Go engine
+**Researched:** 2026-02-24
 **Confidence:** HIGH
 
 ## Executive Summary
 
-Tick Engine occupies a deliberate gap in the scheduling landscape: more capable than a lightweight DB-polled scheduler (db-scheduler, Quartz) but intentionally not a full workflow orchestration engine (Temporal, Airflow). The research confirms that the right approach is a three-tier architecture — control plane (Manager API), data plane (Scheduler Worker), and execution layer (Executor) — connected through PostgreSQL as the single authoritative source of truth. The key innovation is a hybrid push-hint / pull-claim dispatch pattern over WebSocket that reduces dispatch latency to near-zero for the common case while preserving DB-authoritative correctness. No other major scheduler uses this exact pattern; it is a genuine architectural differentiator.
+Tick-engine v1.1 transforms an already-shipped distributed scheduler (v1.0) from a DB-polling dispatch model into a memory-accelerated, WebSocket-push runtime engine. The project builds on a solid Go/PostgreSQL foundation (pgx v5, chi v5, Raft for consensus, partition leasing with fencing tokens) and adds eight coherent feature areas: a two-tier time wheel, WebSocket push-hint/pull-claim dispatch, DAG runtime resolution, backpressure with tenant isolation, control plane commands, Prometheus observability, structured logging correlation, job/run history API, and TTL-based data retention. The key architectural principle that must be preserved throughout is that PostgreSQL remains the authoritative source of truth — all memory structures are caches that rebuild from DB on restart or rebalance.
 
-The Go stack is well-settled. Every library choice is HIGH confidence with strong community consensus: pgx v5 for PostgreSQL, chi v5 for HTTP routing, coder/websocket for WebSocket transport, robfig/cron v3 for cron parsing, and the standard library (log/slog, encoding/json) for logging and serialization. The time wheel is intentionally custom — no Go library meets the per-partition isolation and DB-backed rebuild requirements. Multi-tenancy and DAG dependencies must be built from the start; retrofitting tenant isolation or dependency semantics after the fact is notoriously painful.
+The recommended approach is to add only two external dependencies (gorilla/websocket v1.5.3 and prometheus/client_golang v1.21.1) and implement everything else as custom code extending the existing stack. The time wheel (~150 lines), DAG resolver (~50 lines), and backpressure extension are domain-specific enough that no library adequately handles per-partition isolation, DB-backed promotion, and rebalance reconciliation. The build order is dictated by a clear dependency chain: structured logging and metrics first (cross-cutting foundation), then the time wheel (replaces the materializer's hot path), then WebSocket dispatch (builds on wheel as hint source), then DAG resolution and backpressure (layer onto dispatch), and finally the leaf features (control plane, history API, data retention) which are additive with no upstream dependencies.
 
-The primary risks are not architectural uncertainty but implementation precision. Clock correctness (use DB-side `NOW()` everywhere), fencing token enforcement (on every DB write, not just lease acquisition), and partial index design for the high-churn `jobs` table must be correct from the first commit. The pitfalls research identifies 27 failure modes across 7 categories; approximately half are Phase 1 concerns that cannot be safely deferred. The build order is well-defined by dependency chains: schema first, lease infrastructure second, then control plane and materialization loop in parallel, then executor, then time wheel and WebSocket as performance layers, then dependency resolution, then observability.
+The primary risks are correctness risks at integration boundaries, not architectural unknowns. Three of the seven critical pitfalls involve modifying the existing materializer/dispatcher/partition manager trio — the highest-value, most-tested code in v1.0. The time wheel promotion race with the existing ticker loop, wheel entries that ignore concurrent schedule state changes, and the WebSocket write goroutine blocking control commands are all bugs that appear only under load and are invisible in unit tests. These must be addressed by design (single event loop for promotion+tick, mandatory DB re-check before dispatch, separate priority channels for hints vs. commands) rather than retroactively.
 
 ## Key Findings
 
 ### Recommended Stack
 
-The Go 1.24+ stack is unambiguous. All critical libraries are stable, actively maintained, and have no credible alternatives for this use case. The notable exception is the time wheel, where no external library satisfies the per-partition isolation and DB-rebuild requirements — a custom 50-line implementation is both sufficient and preferable. For testing, testcontainers-go with real PostgreSQL containers is mandatory: PostgreSQL-specific features (`FOR UPDATE SKIP LOCKED`, advisory locks, `LISTEN/NOTIFY`, `COPY`) cannot be validated against SQLite or mocked layers.
+The v1.0 stack is locked and validated. v1.1 adds exactly two new external dependencies. gorilla/websocket v1.5.3 is selected over coder/websocket because tick-engine's serialized write-pump pattern (one goroutine reads, one writes, coordinated via channels) already eliminates the concurrent-write constraint that makes coder/websocket advantageous — and gorilla's unarchived status (new maintainers joined mid-2024, v1.5.3 released 2025) and massive ecosystem adoption (Kubernetes, Grafana, ArgoCD) make it the lower-risk choice. prometheus/client_golang v1.21.1 is the industry-standard Prometheus client with label-based dimensionality that maps directly to tick-engine's tenant/partition/handler_ref observability needs; OpenTelemetry metrics SDK adds unnecessary complexity for what is ultimately a Prometheus endpoint.
 
-See `.planning/research/STACK.md` for full version matrix and anti-recommendations.
+Note: ARCHITECTURE.md section 4.7 recommends coder/websocket, but STACK.md contains the more recent and detailed analysis — gorilla/websocket is the correct selection. This discrepancy is noted for the implementation plan.
 
-**Core technologies:**
-- **Go 1.24+**: Language — goroutine-per-partition concurrency, `context.Context` propagation, `log/slog` stdlib
-- **jackc/pgx v5.8.0**: PostgreSQL driver — native wire protocol, pgxpool, COPY, advisory locks, `FOR UPDATE SKIP LOCKED`
-- **pressly/goose v3.26.0**: Migrations — transaction-per-migration, embeddable library, SQL + Go migrations
-- **go-chi/chi v5.2.5**: HTTP router — 100% `net/http` compatible, middleware chaining, zero external deps
-- **coder/websocket v1.8.14+**: WebSocket — context-aware, concurrent-safe, ping/pong, compression
-- **robfig/cron v3.0.1**: Cron parsing only (not the scheduler component) — `Schedule.Next()` interface
-- **Custom time wheel**: Per-partition isolation, DB-backed rebuild — no suitable external library exists
-- **prometheus/client_golang v1.23.2**: Metrics — Prometheus standard, pgxpool stats, partial index health
-- **go.opentelemetry.io/otel v1.40.0**: Tracing — end-to-end span propagation through WebSocket messages
-- **oklog/ulid v2.1.1**: ID generation — lexicographically sortable, time-ordered, shorter than UUID
-- **testcontainers-go v0.40.0+**: Integration testing — real PostgreSQL, isolated per test suite
+**Core technologies (new for v1.1):**
+- gorilla/websocket v1.5.3: Scheduler-to-executor persistent connections — battle-tested, unarchived, trivial chi integration via standard http.HandlerFunc
+- prometheus/client_golang v1.21.1: Prometheus metrics export — industry standard, label-aware, zero-config scraping
+- Custom time wheel (`internal/timewheel`): Per-partition O(1) timer — no library satisfies partition isolation + DB promotion + rebuild-on-rebalance
+- Custom DAG resolver (`internal/dag`): Runtime all/any/threshold dependency evaluation — 30-50 lines of state-machine counting, not graph traversal
+- stdlib log/slog (existing): Correlation logging via `slog.With()` — already in use, no second logging path needed
 
-**Deferred decisions:**
-- sqlc vs hand-written pgx queries (decide during storage layer implementation)
-- goccy/go-json vs stdlib (profile first; only switch if measured bottleneck)
-- Separate resolver service vs co-located (start co-located, extract if CPU-bound)
+**Locked v1.0 stack (unchanged):** Go 1.25, pgx v5.8.0, chi v5.2.5, goose v3.26.0, koanf v2.3.2, robfig/cron v3.0.1, ulid v2.1.1, hashicorp/raft v1.7.3, golang.org/x/time v0.14.0, serialx/hashring.
 
 ### Expected Features
 
-Tick Engine differentiates itself from existing systems through four combined capabilities no single competitor offers: multi-tenancy from v1, DAG dependencies, five-strategy misfire policies, and push-hint/pull-claim dispatch. The scope boundary (no durable execution, no data passing between jobs, no container-per-task, no web UI) must be enforced as hard limits to prevent gravitational drift toward Temporal or Airflow.
+**Must have (table stakes — milestone is incomplete without these):**
+- Two-tier time wheel: per-partition memory wheel (60 slots, 1s tick) with DB minute-bucket promotion and rebalance reconciliation
+- WebSocket dispatch: persistent executor connections, push-hint messages (best-effort), pull-claim from DB (authoritative), reconnect with fallback polling
+- DAG runtime resolution: dependency state tracking, completion propagation, "all" gate (all upstreams must succeed)
+- Backpressure: executor admission control, tenant concurrent job enforcement, materializer queue-depth throttle
+- Control plane: pause/resume via push channel, drain command for graceful shutdown
+- Observability metrics: due lag histogram, job latency, retry rate, misfire count, lease churn, queue depth gauge, Prometheus /metrics endpoint
+- Structured logging: correlation fields (tenant_id, schedule_id, job_id, run_id) on all hot-path log lines, JSON in production
+- History API: list jobs with filtering, list runs with filtering, job detail with full run history
+- Data retention: TTL cleanup for completed jobs/runs (30d default), dead letters (90d), audit log (365d)
 
-See `.planning/research/FEATURES.md` for the full feature comparison matrix and feature dependency graph.
+**Should have (high value, ship if time permits):**
+- DAG "any" and "threshold" gates (differentiators with no equivalent in comparable schedulers)
+- Dependency timeouts (prevents permanent blocking from failed upstreams)
+- Rebalance command (explicit vs. passive via lease expiry — minutes faster)
+- Command idempotency (command_id, version, TTL on all control commands)
+- Executor connection registry with health and load tracking
+- Backpressure metrics (backpressure_events_total) and queue depth gauge
 
-**Must have (table stakes):**
-- Cron / interval / one-time scheduling with timezone support (DST-aware)
-- Schedule lifecycle: CRUD, pause, resume
-- At-least-once delivery with lease-based failure detection
-- Configurable retry with exponential backoff
-- Task timeout enforcement via lease expiry
-- Basic DAG dependencies with cycle detection (core to Tick Engine's value proposition)
-- Tenant data isolation with per-tenant quotas
-- Core metrics: due lag, queue depth, error rates
-- Structured logging with job/tenant/partition context
-- Job/run history queryable via API
-- Node loss recovery via lease expiry and partition reassignment
+**Defer to v1.2:**
+- Per-tenant saturation override and WebSocket backpressure signaling (F-BP-4, F-BP-5)
+- Throttle command with in-memory override map (F-CP-4)
+- Schedule execution summary endpoint (F-HIST-4)
+- Per-tenant retention periods (F-RET-4)
+- Distributed tracing (OpenTelemetry) — defer until runtime is stable
+- Table partitioning with pg_partman for retention at very high volume
 
-**Should have (competitive differentiators):**
-- Five misfire policies with configurable grace windows (skip, fire_now, catch_up, next_only, clamp)
-- Push-hint / pull-claim dispatch over WebSocket — unique hybrid pattern
-- Framework-level idempotency keys for exactly-once handler semantics
-- Dead-letter queue with metadata capture and replay
-- Fencing tokens for split-brain prevention (stronger than optimistic locking)
-- Partition-based horizontal scaling with clean rebalance protocol
-- All/any/threshold dependency resolution modes
-- End-to-end distributed tracing (schedule → occurrence → job → run)
-- Audit log for schedule changes and manual interventions
-- Graceful drain for zero-downtime deployments
-
-**Defer (v2+):**
-- Per-tenant priority / fair-share scheduling
-- Tenant-level backpressure and saturation override with hysteresis
-- Cross-schedule dependencies (Airflow's ExternalTaskSensor problem — complex but valuable)
-- Dependency timeouts
-- Calendar-based scheduling (business days, holidays)
-- Sub-second scheduling (requires fundamentally different architecture)
-- Tenant self-service administration UI
+**Anti-features (explicitly excluded per PROJECT.md):**
+- Redis or third-tier cache between memory wheel and DB
+- Sub-second tick precision
+- gRPC transport
+- Guaranteed/at-least-once hint delivery (hints are deliberately best-effort)
+- Dynamic DAG modification at runtime
+- Job preemption
+- XCom-style data passing between dependent jobs
+- Automated scaling decisions in the control plane
+- Built-in dashboard UI
 
 ### Architecture Approach
 
-The architecture follows a clean three-tier separation: a stateless control plane (Manager) that handles all CRUD and validation, a stateful data plane (Scheduler Worker) that owns the hot path via partition leases and the two-tier time wheel, and a decoupled execution layer (Executor) that pulls and executes jobs. All tiers communicate exclusively through PostgreSQL, with WebSocket providing a best-effort hint channel from scheduler to executors. The DB as single source of truth means any tier can be restarted independently; the system is always rebuildable from DB state. The two-tier time wheel (minute-bucketed DB occurrences + memory wheel with 1-second resolution) is the primary performance mechanism, amortizing DB access over many ticks via a periodic promotion loop.
+v1.1 evolves the existing layered architecture by adding six new packages and modifying three existing ones. The materializer changes from "scan DB -> create jobs -> dispatch directly" to "scan DB -> create jobs -> insert into wheel", with the wheel owning dispatch timing. WebSocket dispatch is a second parallel path alongside the existing in-process handler path — applications using tick-engine as an embedded library continue to work unchanged. The DB remains the single source of truth: wheels rebuild from DB on rebalance, DAG states are persisted in a new `dependency_states` table (hash-partitioned to match the existing 16-partition schema), and control plane commands are persisted to DB before being pushed over WebSocket.
 
-See `.planning/research/ARCHITECTURE.md` for the full schema design, component boundary diagram, and 9-phase build order.
+**New packages:**
+1. `internal/timewheel` — Per-partition circular buffer (60 slots, 1s tick), promotion loop from DB minute-buckets, rebalance reconciliation; depends on partition manager events
+2. `internal/wsconn` — Connection manager, read/write-pump goroutines, two-channel dispatch (hints vs. commands), ping/pong liveness
+3. `internal/dag` — Runtime dependency resolver: on job completion, evaluate all/any/threshold gate, transition blocked jobs to queued
+4. `internal/metrics` — Prometheus metric definitions with custom registry (not global, for testability); pgxpool stats collector
+5. `internal/history` — Read-only job/run query service with cursor-based pagination and composite DB indexes
+6. `internal/retention` — Background goroutine with batched DELETE+LIMIT+sleep; configurable per-table TTLs
 
-**Major components:**
-1. **Manager (Control Plane)** — Schedule CRUD, DAG validation, quota enforcement, audit logging. Stateless, horizontally scalable behind a load balancer. Communicates with scheduler workers only through DB writes.
-2. **Scheduler Worker (Data Plane)** — Partition lease management, occurrence materialization loop, two-tier time wheel, job dispatch coordination, push-hint broadcasting. Stateful per partition; scaled by increasing partition count.
-3. **Executor (Execution Layer)** — WebSocket client to scheduler, pull-claim loop (`FOR UPDATE SKIP LOCKED`), handler invocation, result reporting, retry engine. Scales independently of scheduler.
-4. **Dependency Resolver** — Can be co-located with Scheduler Worker initially; processes job completion events, updates dependency states, releases unblocked downstream jobs.
-5. **PostgreSQL (Persistence)** — Single source of truth for all state. Schema design drives correctness: fencing tokens on leases, dedupe keys on occurrences, idempotency keys on jobs, partial indexes on hot query paths.
+**Modified existing packages:** `internal/scheduler` (materializer uses wheel inserter), `internal/dispatch` (adds WebSocket push-hint path), `internal/partition` (emits partition-gained/lost events)
+
+**Startup order:** metrics registry -> dispatcher (modified) -> recovery scanner (modified) -> WebSocket manager (new) -> time wheel manager (new) -> DAG resolver (new) -> materializer (modified) -> API router (new routes) -> history service (new) -> retention cleaner (new) -> HTTP server
 
 ### Critical Pitfalls
 
-The pitfalls research identified 27 failure modes. The following 7 are Critical severity and must be addressed in Phase 1 — they cannot be safely deferred or retrofitted:
+1. **Time wheel promotion race with existing Materializer ticker** — Two independent tickers drift; jobs promoted after wheel has advanced past their slots fire one rotation late (60s). Fix: single goroutine event loop serializing promotion and tick advancement; dispatch immediately any items with scheduledTime <= now at promotion time rather than inserting into already-past slots.
 
-1. **Fencing token not checked on every DB write** — Wrap all state-mutating queries in a repository layer that enforces `WHERE fencing_token = $current_token`. If 0 rows affected, immediately stop processing the partition. A check only at lease acquisition allows stale holders to corrupt state after network pauses or GC pauses.
-2. **Lease renewal goroutine outlives partition ownership** — Use `context.Context` cancellation for every lease-bound goroutine. Implement a partition ownership state machine (`ACQUIRING → OWNED → DRAINING → RELEASED`); the renewal goroutine only runs in `OWNED` state.
-3. **Clock disagreement on "now" across nodes** — Use DB-side `NOW()` as the authoritative clock for all scheduling decisions. Never compare timestamps from different hosts directly. Log the application-to-DB clock delta on every tick; alert if it exceeds the configured grace window.
-4. **Lease TTL miscalculated under clock skew** — Use DB-side time in all lease expiry checks (`WHERE expires_at < NOW()`). Never compute expiry by comparing application-side timestamps from different nodes.
-5. **Cycle detection not transactional** — Perform cycle detection within a serializable transaction that locks all involved dependency rows. Re-validate the entire subgraph (not just the new edge) on every modification to prevent concurrent-update cycles.
-6. **Cross-tenant dependency leaking isolation** — Enforce `tenant_id` matching on all dependency operations at both the application and DB constraint level. Dependency resolver queries must always include `AND tenant_id = $current_tenant`.
-7. **Promotion window race with tick advancement** — Protect tick advancement and wheel promotion with a mutex or single-goroutine event loop. Implement a "promotion fence": items with `scheduled_time <= now` at promotion time are dispatched immediately, not inserted into the wheel.
+2. **Wheel ignores concurrent schedule state changes from Manager API** — Paused or cancelled schedules fire once after the change if already promoted. Fix: mandatory lightweight DB re-check (`SELECT state FROM schedule_states`) before dispatching any wheel entry; or in-process invalidation channel for same-node mutations.
 
-Additional HIGH severity pitfalls for Phase 1 schema design:
-- Use partial indexes (`WHERE state = 'queued'`, `WHERE state = 'due'`) on all high-volume tables to prevent index bloat from state churn
-- Reserve a separate connection pool for lease renewals and health checks so materialization bursts cannot cause lease timeouts
-- Apply `max_catchup` cap unconditionally on `catch_up` misfire policy; stagger catch-up materialization across ticks
-- Centralize misfire grace-window comparison into a single pure function used everywhere
+3. **WebSocket write goroutine blocks on slow executor, starving control commands** — gorilla/websocket forbids concurrent writes; single write pump with hints and commands in the same channel means a backed-up hint queue delays pause/drain commands by seconds or indefinitely. Fix: separate bounded channels — hint channel (drop-on-full, bounded at 100; hints are best-effort), command channel (priority, bounded at 10); 5s write deadlines on all writes.
+
+4. **DAG cycle created by concurrent schedule updates bypassing READ COMMITTED isolation** — Two concurrent updates each pass validation independently, creating a cycle A->B->A; runtime resolver then hangs permanently. Fix: SERIALIZABLE transaction (or SELECT FOR UPDATE on affected subgraph) for cycle detection; mandatory dependency wait timeout as defense-in-depth.
+
+5. **Prometheus metric cardinality explosion from schedule_id/job_id labels** — 100 tenants x 1000 schedules x 50 handlers = 5M time series; Prometheus memory explodes and dashboards become unusable. Fix: label allowlist enforced at registration time; only bounded labels (tenant_id, handler_ref, state, policy); keep schedule_id/job_id in logs only.
+
+6. **Retention DELETE blocks active job polling queries** — Bulk DELETE generates WAL, triggers autovacuum, causes I/O contention that degrades lease renewals and job polling. Fix: batched deletes (LIMIT 1000, sleep between batches); ANALYZE after each batch; evaluate table partitioning (partition-drop is instant, no WAL, no autovacuum) at 5M+ row threshold.
+
+7. **Backpressure oscillation between normal and degraded mode** — Single threshold causes rapid toggling (sawtooth queue depth pattern). Fix: two-threshold hysteresis (activate at 80%, deactivate only at 40%); minimum hold time of 60s once activated; per-tenant isolation so one saturated tenant does not affect others.
 
 ## Implications for Roadmap
 
-Based on combined research, the architecture's own build-order dependency graph is the correct phase structure. The ARCHITECTURE.md section 11 defines a 9-phase order that is validated by both the feature dependency graph (FEATURES.md) and the pitfall phase mapping (PITFALLS.md). The phases below synthesize all three sources.
+Based on the combined research, suggested phase structure (7 phases):
 
-### Phase 1: Schema and Domain Foundation
-**Rationale:** Everything depends on the database schema and domain types. Schema decisions (partial indexes, partitioning strategy, dedupe key constraints, fencing token columns) are the hardest to change later. The domain type system (state machines, enums, validation) must be established before any service code.
-**Delivers:** Running goose migrations for all 9 core tables, Go domain structs for all entities, koanf-based configuration loading, pgxpool initialization with per-role pool partitioning.
-**Addresses:** F-SP-1 through F-SP-5 domain models, F-MT-1 (tenant_id on every table), F-DH-1 (dependency schema)
-**Avoids:** Pitfalls 2.1 (hot row contention), 2.2 (index bloat), 2.3 (pool exhaustion), 2.4 (sequential scan trap), 3.4 (partition count inflexibility), 5.1 (clock authority)
+### Phase 1: Structured Logging and Observability Foundation
+**Rationale:** Cross-cutting concern that every subsequent phase must emit correctly from day one. Retrofitting correlation fields and metrics into already-merged code is expensive and creates inconsistency. The Prometheus label allowlist must exist before any metric is registered — it is a code review gate, not an implementation detail.
+**Delivers:** `internal/metrics` package with custom Prometheus registry and metric definitions (due lag, job latency, retry, misfire, lease churn, queue depth, WS connections); `slog.With()` correlation helpers; `/metrics` endpoint on chi router; pgxpool stats collector.
+**Addresses:** F-LOG-1, F-LOG-2, F-LOG-3, F-OBS-7; instrumentation hooks for F-OBS-1 through F-OBS-5 that later phases will call
+**Avoids:** Metric cardinality explosion (Pitfall 5) — label allowlist defined and enforced at this phase; future inconsistency in log correlation fields
 
-### Phase 2: Lease Infrastructure
-**Rationale:** Every data plane operation is gated by partition lease ownership. Fencing tokens, renewal goroutine lifecycle, and the split-brain prevention pattern must be correct and tested before any scheduling logic is built on top.
-**Delivers:** Lease table CRUD with atomic CAS acquisition, renewal goroutine with context cancellation and ownership state machine, fencing token enforcement in all writes, split-brain integration tests including simulated lease expiry.
-**Addresses:** F-EM-1 (at-least-once delivery foundation), F-FH-2 (lease-based failure detection), F-FH-4 (fencing tokens)
-**Avoids:** Pitfalls 3.1 (fencing token not checked), 3.2 (goroutine outlives ownership), 5.3 (TTL under skew)
+### Phase 2: Two-Tier Time Wheel
+**Rationale:** The foundational runtime change that WebSocket dispatch, DAG resolution, and backpressure all depend on. The materializer's hot path must be restructured before any other feature modifies it, to avoid concurrent refactoring conflicts. The tick coordination design (single event loop vs. independent tickers) must be settled before a single line of wheel code is written.
+**Delivers:** `internal/timewheel` package (circular buffer, promotion loop, rebalance reconciliation); modified `internal/scheduler/materializer.go` (WheelInserter interface replaces direct Dispatcher call); partition gained/lost events from `internal/partition/manager.go`; DB minute-bucket index via goose migration.
+**Addresses:** F-TW-1, F-TW-2, F-TW-3, F-TW-4; configurable promotion window for F-TW-5
+**Avoids:** Promotion race (Pitfall 1) — single event loop design; wheel ignores state changes (Pitfall 2) — mandatory DB re-check at dispatch; note table partitioning decision for retention (evaluate during this schema migration)
+**Uses:** pgxpool (existing), metrics from Phase 1, slog correlation from Phase 1
 
-### Phase 3: Control Plane (Manager API)
-**Rationale:** The Manager establishes the API contracts and data shapes that the scheduler consumes. Building it before the data plane prevents the scheduler from making assumptions about schedule definition structure. DAG validation at creation time is also foundational.
-**Delivers:** chi-based REST API for schedule CRUD, cron syntax and timezone validation (robfig/cron), DAG cycle detection (transactional), per-tenant quota enforcement, audit log writes, versioned schedule definitions.
-**Addresses:** F-SP-1 through F-SP-7 (all scheduling primitive creation), F-MT-1 and F-MT-2 (isolation and quotas), F-OB-5 (audit log), F-DH-1 (cycle detection at creation)
-**Avoids:** Pitfall 7.1 (cycle detection not transactional), 7.4 (cross-tenant dependency leak)
+### Phase 3: WebSocket Dispatch and Control Plane
+**Rationale:** The wheel fires; WebSocket delivers. These two features share the write-pump architecture and the two-channel (hints vs. commands) design decision. Building them together prevents discovering the goroutine-blocks-on-slow-executor pitfall after the fact. Control plane commands reuse the same WebSocket channel — they belong in the same phase to get the channel architecture right once.
+**Delivers:** `internal/wsconn` package (connection manager, write pumps, two-channel priority dispatch, ping/pong); hybrid dispatch path in Dispatcher (in-process OR WebSocket hint); `/ws/executor` endpoint; pause/resume commands (F-CP-1), drain command (F-CP-2), command idempotency (F-CP-5); executor connection registry (F-WS-5); backpressure capacity tracking via heartbeat acks.
+**Addresses:** F-WS-1, F-WS-2, F-WS-3, F-WS-4, F-WS-5, F-CP-1, F-CP-2, F-CP-5
+**Avoids:** Write goroutine blocking (Pitfall 3) — two-channel priority design built from day one
+**Uses:** gorilla/websocket v1.5.3 (new), time wheel as hint source (Phase 2), metrics from Phase 1
 
-### Phase 4: Occurrence Materialization (DB-only)
-**Rationale:** The core scheduling logic — scanning `schedule_states.next_fire_time`, computing occurrences, applying misfire policies, inserting jobs — must be validated against a real DB before the time wheel optimization is layered on. A DB-only poll loop is simpler and proves correctness.
-**Delivers:** Scheduler worker loop that materializes occurrences and creates jobs on time (with poll-interval latency), misfire policy engine (all five strategies with grace window), `catch_up` cap enforcement, dedupe key unique constraint protection.
-**Addresses:** F-SP-6 (misfire policies), F-EM-3 (retry policy on jobs), F-EM-4 (timeout via lease TTL)
-**Avoids:** Pitfalls 1.2 (wheel drift — DB is authoritative before wheel is introduced), 5.2 (DST transitions), 6.1 (catch_up explosion), 6.2 (grace window inconsistency), 6.3 (misfire evaluated before dependencies)
+### Phase 4: DAG Runtime Resolution
+**Rationale:** Semi-independent of WebSocket but needs the Dispatcher completion hook that Phase 3 solidifies. New `dependency_states` table (hash-partitioned, matching existing 16-partition schema) and new `pending_deps`/`dep_failed` job states require auditing all state-checking queries across the codebase — a focused phase reduces regression risk.
+**Delivers:** `internal/dag` package; `dependency_states` table migration; `pending_deps`/`dep_failed` job states in domain/job.go; "all" gate (must-have), "any" gate (should-have), "threshold" gate (should-have), dependency timeout sweep (should-have); completion hook in Dispatcher.handleSuccess().
+**Addresses:** F-DAG-1, F-DAG-2, F-DAG-3, F-DAG-4, F-DAG-5, F-DAG-6
+**Avoids:** Concurrent cycle creation (Pitfall 4) — SERIALIZABLE transaction for cycle detection + mandatory dependency timeout; threshold partial failure edge case — early fail when (M - failed_count) < threshold
+**Uses:** Dispatcher completion hook (Phase 3), metrics from Phase 1
 
-### Phase 5: Executor Pull Loop
-**Rationale:** Completing the end-to-end flow from schedule creation to job execution before adding transport optimizations validates the entire pipeline. The pull path is the correctness path; WebSocket is a latency optimization on top.
-**Delivers:** Executor that polls DB for queued jobs using `FOR UPDATE SKIP LOCKED`, leases and executes them, reports results, implements retry engine against retry policy, moves exhausted-retry jobs to dead-letter queue.
-**Addresses:** F-EM-1 (at-least-once delivery end-to-end), F-EM-2 (distributed execution), F-EM-3 (retry backoff), F-EM-6 (idempotency keys), F-EM-7 (dead-letter queue), F-FH-1 and F-FH-3 (node loss recovery)
-**Avoids:** No specific new pitfalls — validates the correctness path that all later phases depend on
+### Phase 5: Backpressure
+**Rationale:** A synthesis feature — meaningful only after wheel (dispatch rate source), WebSocket (capacity reporting via heartbeat), and materializer (queue depth check) all exist. With all three in place, hysteresis-based backpressure can be designed correctly the first time rather than retrofitted.
+**Delivers:** Materializer queue-depth throttle (F-BP-3); per-tenant saturation detection via CountQueuedForTenant; WebSocket capacity tracking from executor heartbeat acks; hysteresis thresholds (high-water 80%, low-water 40%, 60s minimum hold time); backpressure metrics (F-OBS-6); structured warning logs on state transitions.
+**Addresses:** F-BP-1 (extension of existing semaphore), F-BP-2 (extension of existing tenant check), F-BP-3, F-BP-5; defers F-BP-4 per-tenant saturation override to v1.2
+**Avoids:** Backpressure oscillation (Pitfall 7) — hysteresis and minimum hold time are requirements, not options
 
-### Phase 6: Time Wheel Optimization
-**Rationale:** Once the DB-only path is correct and tested, the memory time wheel reduces dispatch latency and DB load. Building it after correctness is proven keeps the optimization separate from the correctness logic.
-**Delivers:** Per-partition memory time wheel with 1-second resolution, promotion loop (minute-bucketed DB query into memory slots), wheel rebuild on partition acquisition, reconciliation on restart, DB state-check before dispatch (prevents stale wheel entries from misfiring canceled schedules).
-**Addresses:** F-EM-5 (push-hint latency prerequisite), performance at ~1000 QPS target
-**Avoids:** Pitfalls 1.1 (promotion window race), 1.2 (memory wheel drift), 1.3 (slot calculation bugs), 1.4 (wheel rebuild dropping in-flight tasks)
+### Phase 6: History API
+**Rationale:** Purely additive — no existing components change. Placed after Phase 3 when the dispatch path is stable and job/run tables have settled into their final v1.1 state (including `pending_deps` state from Phase 4). New DB indexes added via migration.
+**Delivers:** `internal/history` package; `GET /v1/history/jobs`, `GET /v1/history/jobs/{id}`, `GET /v1/history/jobs/{id}/runs`, `GET /v1/history/runs`; cursor-based pagination (ULID-ordered); composite indexes on (tenant_id, created_at, schedule_id); schedule execution summary endpoint (F-HIST-4).
+**Addresses:** F-HIST-1, F-HIST-2, F-HIST-3, F-HIST-4
+**Uses:** Existing chi router, pgx, response/pagination helpers, TenantRequired middleware
 
-### Phase 7: WebSocket Infrastructure
-**Rationale:** WebSocket hint delivery and control commands are latency and operational improvements on top of the working pull path. The executor already falls back to polling if no hints arrive, so WebSocket is safe to add incrementally.
-**Delivers:** WebSocket server in scheduler (coder/websocket), connection registry per partition, hint broadcasting with bounded per-connection channels, control command channel (pause, drain, rebalance, throttle), heartbeat/ping-pong with stale connection eviction, executor reconnect with exponential backoff + jitter, stable executor_id for reconnect state transfer.
-**Addresses:** F-EM-5 (push-hint / pull-claim fully realized), F-FH-7 (graceful drain), F-MT-4 (throttle command)
-**Avoids:** Pitfalls 4.1 (reconnect storm), 4.2 (half-open connections), 4.3 (message ordering and backpressure), 4.4 (executor identity confusion)
-
-### Phase 8: Dependency Resolution
-**Rationale:** DAG dependency resolution is additive — it gates job dispatch based on upstream completion but does not change the dispatch mechanism itself. Building it after the full dispatch pipeline means the completion event infrastructure is already in place.
-**Delivers:** Dependency resolver (co-located with scheduler worker initially), completion event processing, all/any/threshold resolution modes with correct partial-failure handling, dependency timeout monitoring, fan-out batching with configurable depth limits, dependency state migration on schedule version changes.
-**Addresses:** F-DH-1 (basic DAG), F-DH-2 (resolution modes), F-DH-3 (dependency timeouts — can ship as v2 if timeline is tight)
-**Avoids:** Pitfalls 7.2 (fan-out storm), 7.3 (threshold partial failures), 7.5 (stale deps after version change)
-
-### Phase 9: Observability and Operations
-**Rationale:** Cross-cutting instrumentation is most effectively added once all code paths exist. Earlier phases should include basic structured logging; full metrics, tracing, and operational tooling is the final layer.
-**Delivers:** Full Prometheus metrics suite (due lag histogram, queue depth by state/tenant, lease churn, wheel depth, WebSocket connection count, pgxpool stats), OpenTelemetry tracing with span propagation through WebSocket messages, data retention policies, operational runbook for common interventions.
-**Addresses:** F-OB-1 through F-OB-6 (complete observability suite)
-**Avoids:** No new pitfalls — instruments existing code paths; the metrics for pitfall detection (lease churn rate, misfire rate, queue depth) are added here
+### Phase 7: Data Retention
+**Rationale:** Last because it deletes data that the history API was just built to expose — this ordering ensures retention is tested against history queries to confirm it does not corrupt historical views. The partitioning vs. DELETE decision (deferred from Phase 2) is finalized here based on observed data volume.
+**Delivers:** `internal/retention` package; batched DELETE goroutine with configurable TTLs (jobs 30d, dead letters 90d, audit log 365d); ANALYZE after batches; per-tenant retention groundwork; decision documented on table partitioning threshold (5M rows).
+**Addresses:** F-RET-1, F-RET-2, F-RET-3; defers F-RET-4 per-tenant retention to v1.2
+**Avoids:** Retention DELETE blocking polling (Pitfall 6) — batch + LIMIT + ANALYZE strategy enforced
 
 ### Phase Ordering Rationale
 
-- **Schema before everything:** Partial indexes, partition key design, and fencing token columns are foundational; changing them after data exists is painful. This is the single most important sequencing decision.
-- **Leases before materialization:** Every partition-scoped operation must be fenced. Building materialization without a correct lease layer creates correctness debt that corrupts data before it can be fixed.
-- **Correctness path before optimization:** DB-only materialization (Phase 4) then pull-only executor (Phase 5) before time wheel (Phase 6) or WebSocket (Phase 7). This isolates correctness concerns from performance concerns.
-- **Dependency resolution after dispatch:** The dependency resolver needs completed jobs to react to. Building it before the dispatch pipeline exists creates untestable dead code.
-- **Observability last:** Instrumentation is only meaningful once the code paths it instruments are stable. Early metrics would measure the wrong things.
+- Logging and metrics first: Every phase emits to them from its first commit. The label allowlist is a code review gate that must precede any metric registration.
+- Time wheel before WebSocket: The wheel is the hint source. Without it, WebSocket dispatch devolves into the same DB polling that v1.0 already does, making WebSocket pointless.
+- WebSocket and control plane together: They share the write-pump architecture and the two-channel design decision. Separating them would require re-architecting the write pump mid-flight.
+- DAG after dispatch stabilizes: Auditing `pending_deps` state handling across all job-state-checking queries is cleaner once the dispatch path has stopped changing.
+- Backpressure after all three inputs exist: Hysteresis thresholds cannot be designed correctly until wheel rate, WebSocket capacity, and materializer queue depth all exist.
+- History and retention as leaf features: They operate on a stable, fully-instrumented dataset and have no effect on the core dispatch path.
 
 ### Research Flags
 
 Phases likely needing deeper research during planning:
 
-- **Phase 2 (Lease Infrastructure):** The fencing token enforcement pattern in pgx (wrapping CAS in repository methods) has limited Go-specific examples. Review pgx v5 transaction patterns and consider a proof-of-concept for the split-brain scenario before committing to the implementation approach.
-- **Phase 6 (Time Wheel):** The promotion window race (pitfall 1.1) and rebuild-dropping-in-flight (pitfall 1.4) are subtle concurrency bugs. This phase warrants dedicated design review and adversarial testing before merge.
-- **Phase 8 (Dependency Resolution):** Threshold-mode partial failure logic (pitfall 7.3) and cross-schedule dependency semantics are algorithmically complex. The resolver's state machine should be formally specified before implementation begins.
+- **Phase 2 (Time Wheel):** The tick coordination design is subtle — specifically the handoff between the Materializer's existing `time.Ticker` goroutine-per-partition pattern and the new wheel advancement loop. Review `Materializer.processPartition()` flow carefully before writing any code. The single-event-loop recommendation needs to be validated against the existing goroutine-per-partition model to confirm it does not serialize what should run in parallel.
+- **Phase 3 (WebSocket + Control Plane):** The rebalance command (F-CP-3, should-have) requires coordinating Raft FSM, partition Manager, and WheelManager in a specific order. This interaction needs a sequence diagram before implementation to avoid introducing split-brain during explicit rebalance.
+- **Phase 4 (DAG Resolution):** The SERIALIZABLE transaction approach for cycle detection may interact non-trivially with PostgreSQL's serialization failure retry behavior. The existing cycle detection in `internal/service/dag.go` may need targeted changes rather than wholesale wrapping in a serializable TX. Validate the approach with a concurrency test (10 goroutines adding random edges) before committing.
 
-Phases with standard patterns (research optional):
-
-- **Phase 1 (Schema):** PostgreSQL schema design with partial indexes and pgx migrations via goose is well-documented. Follow the schema in ARCHITECTURE.md section 8 directly.
-- **Phase 3 (Manager API):** chi v5 REST APIs are well-documented. The DAG cycle detection algorithm (topological sort) is standard. No novel patterns required.
-- **Phase 5 (Executor Pull Loop):** `FOR UPDATE SKIP LOCKED` batch claiming is a well-established PostgreSQL pattern. The retry engine is straightforward.
-- **Phase 7 (WebSocket):** coder/websocket API is well-documented. The connection registry pattern is standard. Focus on the pitfall checklist (4.1-4.4) rather than novel design.
-- **Phase 9 (Observability):** prometheus/client_golang and otel instrumentation are well-documented. Define the metric names in ARCHITECTURE.md section 10 notes.
+Phases with standard patterns (skip additional research):
+- **Phase 1 (Logging/Metrics):** prometheus/client_golang and slog.With() are extremely well-documented. Implementation is mechanical.
+- **Phase 6 (History API):** CRUD read layer over existing tables using existing chi/pgx stack. Cursor-based pagination pattern is established in the codebase.
+- **Phase 7 (Retention):** Batched DELETE with LIMIT is a standard PostgreSQL pattern; no novel design needed.
 
 ## Confidence Assessment
 
 | Area | Confidence | Notes |
 |------|------------|-------|
-| Stack | HIGH | All library recommendations are current, battle-tested, with specific versions verified against pkg.go.dev as of research date. No low-confidence choices on the critical path. |
-| Features | HIGH | Based on systematic comparison across 5 production scheduling systems. Anti-features list is well-reasoned. The feature dependency graph in FEATURES.md is directly useful for phase planning. |
-| Architecture | HIGH | The 9-phase build order in ARCHITECTURE.md section 11 is derived from actual dependency chains, not arbitrary decomposition. The schema design is grounded in PostgreSQL performance patterns at scale. |
-| Pitfalls | HIGH | 27 specific failure modes with concrete prevention strategies and phase mappings. Sources are applied domain expertise from distributed systems and scheduling implementations. |
+| Stack | HIGH | Only two new dependencies; both are well-established, verified versions, with clear alternatives documented and rejected with rationale. Discrepancy between STACK.md and ARCHITECTURE.md on WebSocket library is resolved in favor of STACK.md. |
+| Features | HIGH | Features are precisely scoped against the existing v1.0 codebase with specific file/method references (e.g., materializer.go:300, dispatcher.go:148-212). Must-have/should-have/defer tiers are opinionated and justified. |
+| Architecture | HIGH | Based on direct codebase analysis of all `internal/` packages; component boundaries and startup/shutdown sequence verified against actual code structure. Six new packages with clear responsibility boundaries. |
+| Pitfalls | HIGH | Pitfalls identified from codebase analysis with specific line references; recovery strategies and phase mappings provided. Seven critical pitfalls all have concrete prevention designs. |
 
 **Overall confidence:** HIGH
 
 ### Gaps to Address
 
-- **sqlc vs hand-written pgx queries:** This decision affects developer experience significantly but not correctness. Resolve during Phase 1 storage layer implementation by prototyping both for 2-3 repository methods.
-- **Partition count initial value:** ARCHITECTURE.md recommends 4-8x expected max scheduler nodes, but the right starting value for tick-engine's deployment targets is not specified in research. Decide during Phase 1 based on project's scaling targets; use virtual partitions (1024+) if unsure.
-- **Dependency resolver co-location vs extraction:** Starting co-located is the right call; the trigger for extraction (CPU-bound in the same process as the materialization loop) needs a clear metric threshold. Define this during Phase 8 planning.
-- **Backpressure hysteresis parameters:** The high/low watermark values and minimum hold time for backpressure override (pitfall 6.4) are not specified. These are operational parameters that must be tuned under load; document the levers clearly and expose them as configuration knobs from Phase 4 onward.
-- **Authentication model for WebSocket executor connections:** Research notes mTLS or token-in-upgrade-request as options but does not commit to one. Resolve during Phase 7 planning based on deployment context (internal service mesh vs. external executors).
+- **WebSocket library choice inconsistency:** STACK.md recommends gorilla/websocket; ARCHITECTURE.md section 4.7 recommends coder/websocket. Gorilla is the correct choice (STACK.md rationale is more recent and detailed). The ARCHITECTURE.md section should be treated as superseded for this decision.
+- **Metrics /metrics endpoint access control:** PITFALLS.md flags that per-tenant queue depth exposed via `/metrics` could leak tenant information. The decision to either remove tenant_id from metrics labels or protect the endpoint with authentication must be made in Phase 1 before any metrics are registered.
+- **Table partitioning timing:** PITFALLS.md recommends evaluating table partitioning during Phase 2 schema migration (because adding it later requires a table rewrite), but FEATURES.md defers pg_partman to v1.2. The resolution: evaluate and document the 5M-row threshold trigger during Phase 2 schema design, even if the partition migration itself is deferred.
+- **Rebalance command sequence:** F-CP-3 (rebalance command) is scoped as "should-have" in Phase 3 but requires Raft coordination across nodes. The interaction with wheel rebuild (F-TW-4) needs a sequence diagram before Phase 3 implementation begins to confirm it is safe to include.
 
 ## Sources
 
 ### Primary (HIGH confidence)
-- `.planning/research/STACK.md` — Full library version matrix, rationale, and anti-recommendations; versions verified against pkg.go.dev 2026-02-21
-- `.planning/research/ARCHITECTURE.md` — 9-phase build order, complete schema design, component boundary diagram, data flow traces; grounded in Tick Engine project specification
-- `.planning/research/FEATURES.md` — Feature comparison matrix across Quartz, Temporal, Airflow, db-scheduler, Celery Beat; feature dependency graph
-- `.planning/research/PITFALLS.md` — 27 failure modes across 7 categories with severity ratings and phase mappings; applied to tick-engine's specific architecture
+- Existing codebase: `internal/dispatch/dispatcher.go`, `internal/scheduler/materializer.go`, `internal/partition/manager.go`, `internal/dispatch/recovery.go`, `internal/domain/job.go`, `internal/service/dag.go` — direct code analysis confirming integration points and line-level references
+- gorilla/websocket GitHub (v1.5.3 confirmed unarchived, maintained, 2025 release) — library selection
+- prometheus/client_golang GitHub (v1.21.1 stable release confirmed March 4, 2025) — library selection
+- Go official slog documentation — structured logging patterns
+- PostgreSQL partitioning documentation — retention strategy evaluation
 
 ### Secondary (MEDIUM confidence)
-- Temporal, Airflow, db-scheduler public documentation — Feature comparison validation
-- PostgreSQL documentation on `FOR UPDATE SKIP LOCKED`, partial indexes, MVCC and autovacuum — Schema design validation
-- Varghese & Lauck "Hashed and Hierarchical Timing Wheels" — Time wheel slot calculation and pitfall grounding (pitfall 1.3)
+- Ratas hierarchical timer wheel (Snellman) — timing wheel design theory and slot calculation
+- AWS builders library: "Avoiding Insurmountable Queue Backlogs" — backpressure patterns and materializer-level throttle design
+- Airflow trigger rules (Astronomer docs) — DAG gate comparison for "all/any/threshold" scope
+- Prometheus labels best practices (CNCF 2025) — cardinality guidance for label allowlist design
+- PostgreSQL MVCC and dead tuples documentation — retention DELETE impact analysis
 
 ### Tertiary (LOW confidence)
-- cenkalti/backoff v5 for infrastructure retries — Reasonable choice but the simple alternative (20-line inline exponential backoff) is viable; evaluate during implementation
-- koanf v2 vs Viper for configuration — MEDIUM-HIGH per STACK.md; Viper is a viable fallback if koanf creates friction
+- Go WebSocket community forum 2025 — gorilla vs. coder/websocket community consensus (supporting STACK.md recommendation)
+- Resilience patterns in distributed systems (Technori 2026) — backpressure hysteresis validation
 
 ---
-*Research completed: 2026-02-21*
+*Research completed: 2026-02-24*
 *Ready for roadmap: yes*

@@ -1,991 +1,1091 @@
-# Architecture Research: Distributed Scheduling Systems
+# Architecture Patterns: v1.1 Runtime Engine Integration
 
-**Research Date:** 2026-02-21
-**Dimension:** Architecture
-**Project:** Tick Engine -- Distributed Scheduling System (Go / PostgreSQL / WebSocket)
-
----
-
-## 1. How Distributed Scheduling Systems Are Typically Structured
-
-Distributed scheduling systems decompose into three broad concerns: **definition management** (what to run and when), **timing and dispatch** (materializing work at the right moment and routing it), and **execution** (actually running the work and reporting results). The industry pattern is to split these into independently scalable service roles connected through a durable store that acts as the single source of truth.
-
-The canonical architecture found in systems like Uber Cherami/Cadence, Airflow, Temporal, and purpose-built internal schedulers at companies like Pinterest (Pinot scheduler), LinkedIn (Azkaban), and Stripe (internal job systems) separates into:
-
-1. **Control Plane** -- Handles CRUD, validation, policy enforcement, and audit. Stateless and horizontally scalable behind a load balancer.
-2. **Data Plane** -- Owns the hot path: occurrence materialization, time-indexed dispatch, partition ownership, lease management. Stateful per-partition but horizontally scalable by adding partitions.
-3. **Execution Layer** -- Pulls work, executes handlers, reports results. Decoupled from scheduling logic; scales independently based on workload.
-4. **Persistence Layer** -- The durable store (PostgreSQL in this case) that is the authoritative source of truth for all state.
+**Domain:** Distributed scheduling system runtime engine
+**Researched:** 2026-02-24
+**Confidence:** HIGH (based on existing codebase analysis + established patterns)
 
 ---
 
-## 2. Control Plane vs. Data Plane Separation
+## 1. Current Architecture Snapshot
 
-### 2.1 Why Separate
+Before describing v1.1 changes, here is what v1.0 shipped:
 
-The fundamental reason to separate control plane from data plane is **independent scaling and failure isolation**. The control plane handles bursty, human-driven CRUD operations (schedule creation, updates, DAG validation). The data plane handles sustained, machine-driven timing operations (materialization loops, lease renewal, dispatch). Their load profiles, latency requirements, and failure domains are fundamentally different.
+```
+                  +-----------------------+
+                  | Manager (Control)     |
+                  | CRUD, validation,     |
+                  | DAG checks, quotas,   |
+                  | audit, idempotency    |
+                  +----------+------------+
+                             |
+                     [schedule writes]
+                             |
+                             v
++----------------------------+----------------------------+
+|                 PostgreSQL (Durable Store)               |
+| schedule_definitions, schedule_states, occurrences,      |
+| jobs, runs, leases, dead_letters, audit_log,            |
+| idempotency_keys                                        |
+| [hash-partitioned: 16 DB partitions per table]          |
++----------+----------------------------+---------+-------+
+           |                            |         ^
+   [lease ops via                [schedule/job    |
+    dedicated pool]               queries via     |
+           |                      general pool]   |
+           v                            |    [run results]
++----------+------------+              |         |
+| Partition Manager     |              v         |
+| Raft -> Ring -> Lease |   +--------+---------+-+
+| 256 app partitions    |   | Materializer       |
++----------+------------+   | tick-driven loop   |
+           |                | per-partition scan  |
+           |                | misfire policy      |
+           |                +---------+----------+
+           |                          |
+           |                   [direct handoff]
+           |                          |
+           |                          v
+           |                +---------+----------+
+           |                | Dispatcher          |
+           |                | handler routing     |
+           |                | heartbeat loop      |
+           |                | retry engine        |
+           |                | dead-letter         |
+           |                | per-executor sem    |
+           |                +--------------------+
+```
 
-| Characteristic | Control Plane (Manager) | Data Plane (Scheduler) |
+### Key v1.0 Facts
+
+| Component | Package | Key Interface/Type |
 |---|---|---|
-| Traffic pattern | Bursty, human-driven | Sustained, clock-driven |
-| Scaling axis | Request concurrency | Partition count |
-| State | Stateless (reads/writes DB) | Stateful per-partition (memory wheel) |
-| Failure blast radius | API unavailable, no new schedules | Missed ticks, delayed dispatch |
-| Latency target | p99 < 200ms for CRUD | p99 < 1s for fire-time accuracy |
-| Recovery model | Restart behind LB | Lease expiry + partition reassignment |
+| API server | `internal/api` | chi.Router, Dependencies |
+| Schedule CRUD | `internal/service` | ScheduleService |
+| DAG validation | `internal/service` | DetectCycle() |
+| Materializer | `internal/scheduler` | Materializer, PartitionOwner |
+| Dispatcher | `internal/dispatch` | Dispatcher, Handler, DispatchRequest |
+| Recovery | `internal/dispatch` | RecoveryScanner |
+| Partition mgmt | `internal/partition` | Manager, LeaseStore, Ring, FencedExec |
+| Cluster | `internal/cluster` | Node (Raft), FSM, Member |
+| Config | `internal/config` | Config (koanf + TOML + env) |
+| Domain | `internal/domain` | Job, Run, ScheduleDefinition, ScheduleState, etc. |
+| Repository | `internal/repository` | Per-entity repositories (pgx) |
+| Storage | `internal/storage/postgres` | Pools (General + Lease), Migrations |
 
-### 2.2 Control Plane Responsibilities (Manager)
+### Current Data Flow (v1.0)
 
-- Schedule CRUD with optimistic version checks (compare `version` column on update)
-- Definition validation: cron syntax, timezone, handler reference existence
-- DAG validation: cycle detection on dependency creation/update (topological sort)
-- Quota enforcement: per-tenant schedule count, job rate limits
-- Audit logging: immutable append-only log of all definition changes
-- Policy management: retry policies, misfire policies, resource policies
+1. **Schedule creation:** API -> ScheduleService -> partition.AssignPartition -> DB (definition + state + audit)
+2. **Materialization:** time.Ticker(1s) -> Materializer.tick() -> for each owned partition -> QueryDueSchedules -> ComputeOccurrences -> ApplyMisfirePolicy -> insert occurrence + job in TX -> commit -> Dispatcher.Dispatch()
+3. **Execution:** Dispatcher.Dispatch() -> semaphore check -> goroutine -> handler.Execute() -> processResult -> success/retry/dead-letter
+4. **Recovery:** RecoveryScanner.RunPeriodic() -> FindStaleRunningJobs -> FailStaleJob / ClaimQueuedJobs -> re-dispatch
+5. **Lease lifecycle:** Manager.Start() -> acquireTargetPartitions -> renewalLoop (every 5s) -> batch RenewAll + passive rebalance
 
-### 2.3 Data Plane Responsibilities (Scheduler Workers)
+### Critical Invariants to Preserve
 
-- Partition lease acquisition and renewal with fencing tokens
-- Occurrence materialization loop: scan `schedule_states.next_fire_time`, compute occurrences deterministically
-- Misfire policy application during materialization
-- Time wheel management: promote DB buckets into memory, tick through slots
-- Job dispatch coordination: push hints to executors, manage job queue state
-- Backpressure detection and tenant quota enforcement during materialization
-
-### 2.4 Communication Between Planes
-
-The control plane and data plane communicate **indirectly through the database**. When the manager creates or updates a schedule, it writes to `schedule_definitions` and `schedule_states`. The scheduler workers poll `schedule_states` by `next_fire_time`. This decoupling means:
-
-- Manager outages do not affect in-flight scheduling (existing schedules keep firing)
-- Scheduler outages do not affect schedule management (users can still create/update)
-- No direct RPC coupling between the two services
-
-For latency-sensitive notifications (e.g., "a schedule was just created, materialize immediately"), an optional **change notification channel** can push a lightweight signal from manager to scheduler. But the poll path remains authoritative -- the signal is a performance optimization, not a correctness requirement.
-
-### 2.5 Build Order Implication
-
-**Control plane first.** The manager is simpler, has no timing-critical state, and produces the data that the scheduler consumes. Building the manager first establishes the schema, API contracts, and validation logic that the data plane depends on.
+- **DB is source of truth.** Memory structures are caches; DB state is authoritative.
+- **Fencing tokens prevent split-brain.** Every partition-scoped write uses FencedExec with `WHERE fencing_token = $N`.
+- **At-least-once delivery.** Idempotency keys + dedupe keys prevent duplicate effects.
+- **Dual connection pools.** Lease operations use a dedicated pool to prevent starvation.
+- **Partition ownership is per-node.** Each partition is owned by exactly one node at a time via leases.
 
 ---
 
-## 3. Partition-Based Ownership
+## 2. v1.1 Feature Integration Map
 
-### 3.1 Why Partition
+### 2.1 New Packages Required
 
-At 1000 QPS per node with horizontal scale-out, a single-writer model bottlenecks on a single scheduler's materialization throughput. Partitioning divides the schedule space so multiple scheduler workers can operate concurrently without coordination on the hot path.
+| New Package | Responsibility | Depends On |
+|---|---|---|
+| `internal/timewheel` | Per-partition memory wheel, promotion from DB, reconcile on rebalance | `internal/partition`, `internal/repository` |
+| `internal/wsconn` | WebSocket connection manager, push-hint dispatch, control plane commands | `internal/dispatch`, `internal/partition` |
+| `internal/dag` | Runtime dependency resolution (all/any/threshold) | `internal/repository`, `internal/domain` |
+| `internal/metrics` | Prometheus metric definitions, collectors, /metrics endpoint | `internal/scheduler`, `internal/dispatch`, `internal/partition` |
+| `internal/history` | History API service + handler | `internal/repository` |
+| `internal/retention` | TTL-based cleanup for completed runs, jobs, dead-letter archival | `internal/repository` |
 
-### 3.2 Partition Key Design
+### 2.2 Modified Existing Packages
 
-The partition key determines which scheduler worker owns which subset of schedules. For Tick Engine:
-
-```
-partition_id = hash(tenant_id, schedule_id) % partition_count
-```
-
-Or for explicit partition grouping:
-
-```
-partition_id = hash(tenant_id, partition_key) % partition_count
-```
-
-**Why hash-based:** Uniform distribution across workers. No hot partitions from a single large tenant (assuming reasonable schedule counts per tenant). Deterministic -- any node can compute the partition for any schedule without coordination.
-
-**Partition count:** Fixed at deploy time (e.g., 256 or 1024). More partitions means finer-grained rebalancing but more lease overhead. A good starting point is 4-8x the expected maximum scheduler node count.
-
-### 3.3 Ownership Model
-
-Each partition is owned by exactly one scheduler worker at any time. Ownership is tracked in the `leases` table:
-
-```sql
--- Only one holder per partition at a time
-CREATE TABLE leases (
-    lease_id        UUID PRIMARY KEY,
-    resource_type   TEXT NOT NULL,         -- 'partition' or 'job'
-    resource_id     TEXT NOT NULL,         -- partition_id or job_id
-    holder          TEXT NOT NULL,         -- worker_id
-    fencing_token   BIGINT NOT NULL,       -- monotonically increasing
-    expires_at      TIMESTAMPTZ NOT NULL,
-    renewed_at      TIMESTAMPTZ NOT NULL,
-    UNIQUE (resource_type, resource_id)
-);
-```
-
-### 3.4 Partition Assignment Strategies
-
-**Strategy 1: Self-service claim (simplest, recommended for v1)**
-- Each scheduler worker scans for unowned or expired partitions and claims them
-- Uses `INSERT ... ON CONFLICT` or `UPDATE ... WHERE expires_at < now()` for atomic acquisition
-- No central coordinator needed
-- Drawback: imperfect load distribution (some workers may grab more partitions)
-
-**Strategy 2: External coordinator**
-- A lightweight coordinator (or leader-elected worker) assigns partitions to workers based on liveness
-- Better load distribution but added complexity
-- Drawback: coordinator is a SPOF (needs its own HA)
-
-**Strategy 3: Consistent hashing ring**
-- Workers join a ring; partitions map to ring positions
-- Adding/removing workers only affects adjacent partitions
-- Drawback: more complex, requires ring state dissemination
-
-For Tick Engine v1, **self-service claim** is the right starting point. The partition count is fixed, workers compete for unclaimed partitions on startup, and lease expiry handles worker failures.
-
-### 3.5 Per-Partition State Isolation
-
-Each partition owns its own:
-- Memory time wheel (no cross-partition sharing)
-- Materialization cursor (`last_materialized_time` per schedule within the partition)
-- Job queue subset (jobs with matching `partition_key`)
-- Promotion window state
-
-This isolation means **rebalancing a partition is self-contained**: the new owner rebuilds only that partition's wheel from DB, with no coordination with other partitions.
-
-### 3.6 Build Order Implication
-
-**Partition ownership and leasing are foundational.** They must be built before the time wheel or materialization loop, because every hot-path operation is scoped to "the partitions I own." Build the lease table and acquisition logic first, then layer materialization on top.
+| Existing Package | What Changes | Why |
+|---|---|---|
+| `internal/scheduler` | Materializer now loads into time wheel instead of direct dispatch; promotion loop replaces tick-driven DB scan | Time wheel is the new near-term index |
+| `internal/dispatch` | Dispatcher gains WebSocket push-hint path alongside existing in-process path; backpressure signaling | WebSocket replaces DB polling for executor notification |
+| `internal/partition` | Manager emits partition-gained/lost events; triggers wheel rebuild on rebalance | Time wheel needs rebuild when partitions move |
+| `internal/config` | New config sections: timewheel, websocket, metrics, retention | Each feature needs tuning knobs |
+| `internal/domain` | New DependencyState type; new metric-related constants | DAG runtime resolution needs state tracking |
+| `internal/repository` | New queries: minute-bucket reads, dependency state CRUD, history queries, retention deletes | New DB access patterns |
+| `internal/api` | New routes: /metrics, /v1/history, control plane WebSocket upgrade | New API surface |
+| `internal/storage/migrations` | New migration: dependency_states table, minute_bucket index, history indexes, retention columns | Schema changes for new features |
+| `cmd/tick-engine/main.go` | Wire new components into startup/shutdown sequence | Component lifecycle management |
 
 ---
 
-## 4. Time Wheel Indexing
+## 3. Component Architecture: Time Wheel
 
-### 4.1 The Two-Tier Design
+### 3.1 Design
 
-The time wheel is a performance optimization that avoids expensive DB range scans on every tick. It has two tiers:
-
-**Tier 1 (DB time buckets):** The durable, authoritative index. Occurrences are stored with a `bucket_key` derived from their `scheduled_time`, truncated to minute granularity:
+The time wheel is a **per-partition, in-memory data structure** that replaces the current Materializer's tick-driven DB scan for near-term work. The DB remains the source of truth via "minute-bucket" time-indexed rows.
 
 ```
-bucket_key = floor(scheduled_time / 60s)
+                    DB (minute-bucket source of truth)
+                    +----------------------------------+
+                    | occurrences WHERE scheduled_time  |
+                    | BETWEEN bucket_start AND          |
+                    |         bucket_start + 1 minute   |
+                    +----------------+-----------------+
+                                     |
+                              [promotion loop:
+                               every 10s, load
+                               next N minutes]
+                                     |
+                                     v
+                    +----------------+-----------------+
+                    | Per-Partition Memory Wheel        |
+                    | 60 slots x 1-second tick          |
+                    | HashMap[slot_index] -> []Job      |
+                    | Advance pointer every 1s          |
+                    +----------------+-----------------+
+                                     |
+                              [tick fires:
+                               dequeue slot,
+                               dispatch jobs]
+                                     |
+                                     v
+                    +----------------+-----------------+
+                    | Dispatch (WebSocket hint or       |
+                    | in-process handler call)          |
+                    +----------------------------------+
 ```
 
-This enables efficient batch loading: "give me all occurrences in the next 5 minutes" becomes a simple range query on `bucket_key`.
-
-**Tier 0 (Memory time wheel):** An in-process circular buffer with 1-second resolution. Each slot holds a list of occurrences due at that second. The wheel has `promotion_window` seconds of slots (e.g., 300 slots for a 5-minute lookahead).
-
-```
-                         +---+---+---+---+---+---+---+
-Memory wheel (1s slots): | 0 | 1 | 2 | 3 | 4 | 5 |...|
-                         +---+---+---+---+---+---+---+
-                           ^
-                           current_tick (advances every second)
-```
-
-### 4.2 Promotion Loop
-
-The promotion loop runs periodically (e.g., every 30 seconds) and loads upcoming DB buckets into the memory wheel:
-
-1. Query `occurrences WHERE bucket_key BETWEEN current_bucket AND current_bucket + promotion_window AND state = 'due' AND partition_id IN (my_partitions)`
-2. For each occurrence, compute its slot in the memory wheel: `slot = scheduled_time_epoch % wheel_size`
-3. Insert into slot if not already present (dedupe by `dedupe_key`)
-4. Track the `last_promoted_bucket` to avoid re-scanning
-
-### 4.3 Tick and Dispatch
-
-Every second, the scheduler:
-
-1. Advances `current_tick` by 1
-2. Reads all occurrences in the current slot
-3. For each occurrence:
-   a. Verify it is still `due` in the DB (guards against concurrent cancellation)
-   b. Materialize into a job (insert into `jobs` table with `state = 'queued'`)
-   c. Update occurrence state to `materialized`
-   d. Send push hint to connected executors
-
-### 4.4 Why Not Just Scan the DB Every Second?
-
-At 1000 QPS with 1-second ticks, a DB scan every second would:
-- Execute a range query against potentially millions of rows
-- Compete with materialization writes and job lease operations for DB connections
-- Create unpredictable latency spikes under load
-
-The memory wheel converts this to O(1) per-tick lookups with periodic batch DB reads. The promotion loop amortizes DB access over many ticks.
-
-### 4.5 Reconciliation on Restart or Rebalance
-
-When a scheduler worker starts (or acquires a new partition):
-
-1. Load all `due` occurrences for the partition from `now - grace_window` to `now + promotion_window`
-2. Populate the memory wheel from these occurrences
-3. Apply misfire policy to any occurrences that are past due
-4. Begin normal tick processing
-
-This is the "DB reload + reconcile" pattern: the memory wheel is always rebuildable from DB state.
-
-### 4.6 Build Order Implication
-
-The time wheel is a performance optimization on top of the DB-backed occurrence store. **Build the DB-backed occurrence materialization loop first** (simple poll every N seconds, scan `next_fire_time`). Then add the memory wheel as an optimization when the polling approach hits performance limits. This reduces initial complexity and validates the correctness of materialization logic before adding the caching layer.
-
----
-
-## 5. Lease Management
-
-### 5.1 Lease Lifecycle
-
-```
-[unowned] --acquire--> [held] --renew--> [held] --expire--> [unowned]
-                          |                                      ^
-                          +--release (voluntary)-----------------+
-```
-
-### 5.2 Acquisition
-
-Atomic compare-and-swap on the lease row. A worker can only acquire a lease if it is unowned or expired:
-
-```sql
-INSERT INTO leases (lease_id, resource_type, resource_id, holder, fencing_token, expires_at, renewed_at)
-VALUES ($1, 'partition', $2, $3, 1, now() + interval '30 seconds', now())
-ON CONFLICT (resource_type, resource_id) DO UPDATE
-SET holder = EXCLUDED.holder,
-    fencing_token = leases.fencing_token + 1,
-    expires_at = EXCLUDED.expires_at,
-    renewed_at = EXCLUDED.renewed_at
-WHERE leases.expires_at < now();
-```
-
-The `fencing_token` increments monotonically on every acquisition. This token is passed with every DB write that the lease holder performs, and the write is rejected if the token does not match the current lease. This prevents a stale holder (who thinks it still owns the partition) from writing after a new holder has taken over.
-
-### 5.3 Renewal
-
-The holder renews the lease before it expires, typically at `ttl / 3` intervals (e.g., every 10 seconds for a 30-second TTL):
-
-```sql
-UPDATE leases
-SET expires_at = now() + interval '30 seconds',
-    renewed_at = now()
-WHERE resource_type = 'partition'
-  AND resource_id = $1
-  AND holder = $2
-  AND fencing_token = $3;
-```
-
-If the update affects 0 rows, the holder has lost the lease (expired, or stolen by another worker). The holder must immediately stop processing for that partition.
-
-### 5.4 Fencing Tokens
-
-Fencing tokens are critical for preventing split-brain. When a worker writes to the DB on behalf of a partition (materializing occurrences, transitioning job states), it includes its fencing token. The DB enforces that the token matches the current lease holder:
-
-```sql
--- Example: materialize an occurrence (fenced write)
-UPDATE occurrences
-SET state = 'materialized'
-WHERE occurrence_id = $1
-  AND partition_id = $2
-  AND EXISTS (
-    SELECT 1 FROM leases
-    WHERE resource_type = 'partition'
-      AND resource_id = $2
-      AND holder = $3
-      AND fencing_token = $4
-      AND expires_at > now()
-  );
-```
-
-### 5.5 TTL Tuning
-
-| TTL | Renewal interval | Recovery time | Churn risk |
-|-----|-----------------|---------------|------------|
-| 10s | ~3s | 10s | High (network jitter causes flapping) |
-| 30s | ~10s | 30s | Low (recommended starting point) |
-| 60s | ~20s | 60s | Very low (but slow recovery) |
-
-Start with 30s TTL and monitor `lease_churn_rate`. If churn exceeds a threshold (e.g., >5 rebalances/minute), increase TTL. If recovery time is unacceptable, decrease TTL.
-
-### 5.6 Build Order Implication
-
-**Lease management is a prerequisite for all partition-scoped operations.** It must be built and tested thoroughly (including split-brain scenarios) before building the materialization loop or time wheel. This is foundational infrastructure.
-
----
-
-## 6. Push/Pull Dispatch Patterns
-
-### 6.1 The Push-Hint / Pull-Claim Pattern
-
-This is a hybrid dispatch pattern that combines the low-latency of push with the reliability of pull:
-
-```
-Scheduler                         Executor
-    |                                 |
-    |-- [push hint: "job X ready"] -->|  (best-effort, may be dropped)
-    |                                 |
-    |                                 |-- [pull: LeaseJobs(partition, limit)] -->|
-    |                                 |                                          | DB
-    |                                 |<-- [lease granted: job X] --------------|
-    |                                 |
-    |                                 |-- [execute job X] -->|
-    |                                 |                       | Handler
-    |                                 |<-- [result] ---------|
-    |                                 |
-    |                                 |-- [CompleteRun(job_id, result)] -------->| DB
-```
-
-### 6.2 Why Hybrid (Not Pure Push or Pure Pull)
-
-**Pure push** (scheduler assigns jobs to executors) requires the scheduler to track executor state, load, and availability. It makes the scheduler a SPOF for dispatch and complicates rebalancing. If a hint is lost, the job is stuck.
-
-**Pure pull** (executors poll the DB) works but has latency equal to the poll interval. At 1-second tick resolution, a 5-second poll interval adds up to 5 seconds of delay. Reducing poll interval increases DB load linearly.
-
-**Hybrid** gets the best of both: hints reduce latency to near-zero for the common case, while the pull path ensures correctness and recovery. If a hint is lost (network blip, executor restart), the executor's periodic poll catches it.
-
-### 6.3 Hint Content
-
-Hints should be lightweight signals, not full job payloads:
-
-```json
-{
-  "type": "job_available",
-  "partition_key": "p-42",
-  "queue": "default",
-  "task_type": "order_cancel",
-  "count": 3,
-  "timestamp": "2026-02-21T10:00:01Z"
-}
-```
-
-The executor uses this to decide whether to issue a `LeaseJobs` call. It does not use the hint as authoritative -- only the DB lease grants ownership.
-
-### 6.4 Pull-Claim Mechanics
-
-```sql
--- Executor claims up to N jobs from its partition
-UPDATE jobs
-SET state = 'leased',
-    lease_holder = $1,
-    lease_expires_at = now() + interval '60 seconds',
-    updated_at = now()
-WHERE job_id IN (
-    SELECT job_id FROM jobs
-    WHERE partition_key = $2
-      AND state = 'queued'
-      AND scheduled_time <= now()
-    ORDER BY priority DESC, scheduled_time ASC
-    LIMIT $3
-    FOR UPDATE SKIP LOCKED
-)
-RETURNING *;
-```
-
-Key elements:
-- `FOR UPDATE SKIP LOCKED`: Avoids contention between concurrent executors pulling from the same partition
-- `LIMIT`: Executors pull in batches (configurable `max_inflight`)
-- `priority DESC, scheduled_time ASC`: Higher priority jobs first, then oldest first
-
-### 6.5 Control Commands via Push Channel
-
-The same WebSocket connection that delivers job hints also carries control commands:
-
-- `pause_partition`: Stop materializing and dispatching for a partition
-- `resume_partition`: Resume
-- `drain_executor`: Stop leasing new jobs (graceful shutdown)
-- `rebalance`: Trigger lease release and reassignment
-- `throttle`: Temporarily reduce concurrency
-
-Commands include `command_id` and `version` for idempotency. The executor acknowledges receipt. The durable store remains authoritative -- commands are persisted before being pushed.
-
-### 6.6 Build Order Implication
-
-**Pull-claim first, push hints second.** The pull path is the correctness path and must work without any push infrastructure. Build `LeaseJobs` and the executor pull loop first. Then add WebSocket hint delivery as a latency optimization. This means the system is fully functional (just slightly slower) before WebSocket infrastructure is in place.
-
----
-
-## 7. WebSocket Connection Management
-
-### 7.1 Connection Architecture
-
-```
-+-------------------+       WebSocket        +------------------+
-| Scheduler Node A  |<======================>| Executor Pool 1  |
-| (partitions 0-63) |   persistent, bi-dir   | (N instances)    |
-+-------------------+                        +------------------+
-
-+-------------------+       WebSocket        +------------------+
-| Scheduler Node B  |<======================>| Executor Pool 2  |
-| (partitions 64-127|   persistent, bi-dir   | (M instances)    |
-+-------------------+                        +------------------+
-```
-
-Executors maintain persistent WebSocket connections to the scheduler node(s) that own the partitions they serve. If partition ownership changes (rebalance), executors reconnect to the new owner.
-
-### 7.2 Connection Lifecycle
-
-```
-[disconnected]
-      |
-      v
-[connecting] --success--> [connected] --heartbeat--> [connected]
-      |                       |
-      |                       +--missed heartbeats--> [stale] --reconnect--> [connecting]
-      |                       |
-      |                       +--server close------> [disconnected] --backoff--> [connecting]
-      |
-      +--failure--> [backoff] --retry--> [connecting]
-```
-
-### 7.3 Key Design Decisions
-
-**Heartbeat interval:** 15-30 seconds. Executors send pings; server responds with pongs. If 3 consecutive heartbeats are missed, the connection is considered stale and torn down.
-
-**Reconnect with backoff:** Exponential backoff starting at 1s, capped at 30s, with jitter. On reconnect, executor immediately issues a `LeaseJobs` poll to catch up on any missed hints.
-
-**Connection multiplexing:** Each executor maintains one WebSocket connection per scheduler node it communicates with (not one per partition). Messages are tagged with partition metadata.
-
-**Authentication:** Connections are authenticated on establishment (e.g., mTLS or token in upgrade request). All messages on an established connection inherit the authenticated identity.
-
-**Graceful drain:** Before shutting down, the scheduler sends a `drain` command on each connection, giving executors time to finish in-flight jobs before reconnecting to a different scheduler.
-
-### 7.4 Message Protocol
-
-A simple JSON-over-WebSocket protocol with typed messages:
-
-```json
-// Scheduler -> Executor: job hint
-{"type": "hint", "partition": "p-42", "queue": "default", "count": 5}
-
-// Scheduler -> Executor: control command
-{"type": "command", "command_id": "cmd-1", "action": "drain", "ttl": 60}
-
-// Executor -> Scheduler: command ack
-{"type": "ack", "command_id": "cmd-1"}
-
-// Executor -> Scheduler: heartbeat
-{"type": "heartbeat", "executor_id": "exec-7", "inflight": 12, "capacity": 50}
-
-// Scheduler -> Executor: heartbeat response
-{"type": "heartbeat_ack", "timestamp": "2026-02-21T10:00:01Z"}
-```
-
-### 7.5 Connection Registry
-
-The scheduler maintains an in-memory registry of connected executors:
+### 3.2 Wheel Structure
 
 ```go
-type ConnectionRegistry struct {
-    mu          sync.RWMutex
-    connections map[string]*ExecutorConn  // executor_id -> connection
-    partitions  map[string][]string       // partition_id -> executor_ids
+// internal/timewheel/wheel.go
+
+type Wheel struct {
+    mu          sync.Mutex
+    partitionID int
+    fencingTkn  int64
+    tickSize    time.Duration       // 1 second
+    slots       int                 // 60 (1 minute of slots)
+    current     int                 // current slot pointer
+    buckets     []map[string]*Entry // slot -> jobID -> entry
+    baseTime    time.Time           // time of slot[0]
+    logger      *slog.Logger
+}
+
+type Entry struct {
+    JobID         string
+    ScheduleID    string
+    TenantID      string
+    ScheduledTime time.Time
+    HandlerRef    string
+    RetryConfig   json.RawMessage
+    Priority      int
 }
 ```
 
-When a job is ready for dispatch, the scheduler looks up which executors are connected for the relevant partition and sends hints to them. If no executors are connected, the job sits in `queued` state until an executor polls for it.
+### 3.3 Integration with Existing Materializer
 
-### 7.6 Build Order Implication
+The existing `Materializer` changes from "scan DB -> create jobs -> dispatch" to "scan DB -> create jobs -> insert into wheel". The wheel's tick loop then dispatches.
 
-**WebSocket is the last layer of dispatch infrastructure.** The system must work with pure pull (DB polling) first. WebSocket adds hint delivery and control commands as optimizations. Build in this order: (1) executor pull loop, (2) WebSocket connection management, (3) hint broadcasting, (4) control commands.
+**Current flow (v1.0):**
+```
+Materializer.tick() -> QueryDueSchedules -> InsertJobs -> Dispatcher.Dispatch()
+```
+
+**New flow (v1.1):**
+```
+Materializer.tick() -> QueryDueSchedules -> InsertJobs -> Wheel.Add(job)
+Wheel.Tick()        -> dequeue slot       -> Dispatcher.Dispatch() or WS hint
+```
+
+The Materializer interface `JobDispatcher` changes. Instead of dispatching directly, it inserts into the wheel. The wheel owns the dispatch timing.
+
+**Key interface change:**
+
+```go
+// New interface replacing JobDispatcher in Materializer
+type WheelInserter interface {
+    Add(entry *Entry) error
+}
+```
+
+### 3.4 Promotion Loop
+
+A separate goroutine per partition loads upcoming minute-buckets from DB into the wheel:
+
+```go
+// Runs every promotion_window/2 (default: every 30s for 2-minute window)
+func (p *Promoter) Run(ctx context.Context) {
+    ticker := time.NewTicker(p.cfg.PromotionInterval)
+    for {
+        select {
+        case <-ticker.C:
+            p.promote(ctx)
+        case <-ctx.Done():
+            return
+        }
+    }
+}
+
+func (p *Promoter) promote(ctx context.Context) {
+    // Load jobs from DB for next promotion_window
+    // Only for owned partitions
+    // Dedupe against what is already in wheel
+    // Insert new entries
+}
+```
+
+### 3.5 Rebalance Reconciliation
+
+When the partition Manager gains or loses partitions, the wheel must be rebuilt or drained:
+
+```go
+// Manager emits events when partitions change
+type PartitionEvent struct {
+    Type        PartitionEventType // Gained, Lost
+    PartitionID int
+    FencingToken int64
+}
+
+// WheelManager listens for partition events
+func (wm *WheelManager) OnPartitionGained(partID int, token int64) {
+    // 1. Create new Wheel for partition
+    // 2. Load current and upcoming minute-buckets from DB
+    // 3. Reconcile in-flight jobs (check DB state, skip already-running)
+    // 4. Start tick loop and promotion loop
+}
+
+func (wm *WheelManager) OnPartitionLost(partID int) {
+    // 1. Stop tick loop and promotion loop
+    // 2. Drain wheel (jobs stay in DB, will be picked up by new owner)
+    // 3. Destroy wheel
+}
+```
+
+### 3.6 DB Minute-Bucket Schema Addition
+
+New index on jobs table for efficient bucket queries:
+
+```sql
+-- Minute-bucket index for promotion queries
+CREATE INDEX idx_jobs_partition_bucket ON jobs (partition_id, scheduled_time)
+WHERE state = 'queued';
+```
+
+This leverages the existing `partition_id` column and `scheduled_time` column. No new table needed -- the existing `jobs` table with state='queued' IS the minute-bucket tier.
 
 ---
 
-## 8. PostgreSQL Schema Design for High-Throughput Scheduling
+## 4. Component Architecture: WebSocket Dispatch
 
-### 8.1 Design Principles
+### 4.1 Push-Hint / Pull-Claim Pattern
 
-1. **Partition-aware indexing:** Every high-volume table includes `partition_key` (or a derivable partition column) in its primary access paths.
-2. **Time-bucketed access:** Occurrences and jobs are accessed by time ranges; indexes must support efficient range scans.
-3. **Compare-and-swap state transitions:** All state changes use conditional updates (`WHERE state = $old_state AND lease_holder = $holder`).
-4. **Unique constraints for idempotency:** Dedupe keys and idempotency keys are unique constraints, not application-level checks.
-5. **Minimal write amplification:** Separate mutable state from immutable definitions.
+The WebSocket layer is a **notification optimization**, not a replacement for DB-authoritative dispatch. Hints tell executors "a job is ready"; executors still lease from DB.
 
-### 8.2 Core Tables
-
-#### tenants
-```sql
-CREATE TABLE tenants (
-    tenant_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name            TEXT NOT NULL,
-    status          TEXT NOT NULL DEFAULT 'active',  -- active, suspended
-    max_schedules   INT NOT NULL DEFAULT 1000,
-    max_jobs_per_min INT NOT NULL DEFAULT 10000,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+```
+Scheduler Node                          Executor
++------------------+                    +------------------+
+| Wheel.Tick()     |  --[WS hint]-->   | OnHint()         |
+| "job X is ready" |                    | "pull job X"     |
++------------------+                    +--------+---------+
+                                                 |
+                                        [SELECT FOR UPDATE
+                                         SKIP LOCKED]
+                                                 |
+                                                 v
+                                        +--------+---------+
+                                        | Execute handler  |
+                                        | Report result    |
+                                        +------------------+
 ```
 
-#### schedule_definitions (immutable/versioned)
-```sql
-CREATE TABLE schedule_definitions (
-    schedule_id     UUID NOT NULL,
-    tenant_id       UUID NOT NULL REFERENCES tenants(tenant_id),
-    version         INT NOT NULL DEFAULT 1,
-    type            TEXT NOT NULL,  -- one_time, cron, interval
-    cron_expr       TEXT,
-    interval_ms     BIGINT,
-    timezone        TEXT NOT NULL DEFAULT 'UTC',
-    start_at        TIMESTAMPTZ,
-    end_at          TIMESTAMPTZ,
-    misfire_policy  TEXT NOT NULL DEFAULT 'skip',
-    handler_ref     TEXT NOT NULL,
-    payload_template JSONB,
-    idempotency_key_tpl TEXT,
-    partition_key   TEXT NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (schedule_id, version)
-);
+### 4.2 Connection Manager
 
-CREATE INDEX idx_sched_def_tenant ON schedule_definitions (tenant_id, schedule_id);
+```go
+// internal/wsconn/manager.go
+
+type Manager struct {
+    mu          sync.RWMutex
+    connections map[string]*Conn  // executorID -> connection
+    router      PartitionRouter   // maps partitionID -> executorIDs
+    logger      *slog.Logger
+}
+
+type Conn struct {
+    ID          string
+    ws          *websocket.Conn
+    partitions  []int             // partitions this executor can handle
+    capacity    int               // current available slots
+    sendCh      chan Message       // buffered channel for outbound messages
+    closeCh     chan struct{}
+}
+
+type Message struct {
+    Type    MessageType // Hint, Command, Ack, Heartbeat
+    Payload json.RawMessage
+}
 ```
 
-#### schedule_states (mutable, one row per schedule)
-```sql
-CREATE TABLE schedule_states (
-    schedule_id             UUID PRIMARY KEY,
-    tenant_id               UUID NOT NULL,
-    partition_id            INT NOT NULL,  -- computed: hash(tenant_id, partition_key) % N
-    status                  TEXT NOT NULL DEFAULT 'active',
-    current_version         INT NOT NULL DEFAULT 1,
-    last_fire_time          TIMESTAMPTZ,
-    next_fire_time          TIMESTAMPTZ,
-    last_materialized_time  TIMESTAMPTZ,
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+### 4.3 Hybrid Dispatch Model
 
--- Primary scan index for scheduler workers: "what's due for my partitions?"
-CREATE INDEX idx_sched_state_fire
-    ON schedule_states (partition_id, next_fire_time)
-    WHERE status = 'active';
+WebSocket dispatch does NOT replace the existing in-process dispatch path. It adds a second path:
 
-CREATE INDEX idx_sched_state_tenant
-    ON schedule_states (tenant_id, status);
+```
+Wheel.Tick() -> dequeue slot -> for each job:
+  IF in-process handler registered for job.HandlerRef:
+    Dispatcher.Dispatch(ctx, req)          // existing path
+  ELSE IF WebSocket executor connected for job.PartitionKey:
+    wsconn.Manager.SendHint(job)           // new path
+  ELSE:
+    leave job in 'queued' state            // recovery scanner picks up
 ```
 
-#### occurrences (time-bucketed)
-```sql
-CREATE TABLE occurrences (
-    occurrence_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    schedule_id     UUID NOT NULL,
-    tenant_id       UUID NOT NULL,
-    partition_id    INT NOT NULL,
-    scheduled_time  TIMESTAMPTZ NOT NULL,
-    bucket_key      BIGINT NOT NULL,  -- floor(epoch / 60) for minute buckets
-    generation      INT NOT NULL DEFAULT 1,
-    state           TEXT NOT NULL DEFAULT 'due',  -- due, materialized, skipped
-    dedupe_key      TEXT NOT NULL,  -- '{schedule_id}:{epoch_seconds}:{generation}'
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (dedupe_key)
-);
+This preserves backward compatibility. Applications using tick-engine as an embedded library (in-process handlers) continue to work exactly as before. WebSocket dispatch is additive.
 
--- Promotion query: load upcoming buckets for a partition
-CREATE INDEX idx_occ_promotion
-    ON occurrences (partition_id, bucket_key, state)
-    WHERE state = 'due';
+### 4.4 Executor Protocol
 
--- Schedule-scoped lookup
-CREATE INDEX idx_occ_schedule
-    ON occurrences (schedule_id, scheduled_time);
+The WebSocket protocol uses JSON messages:
+
+```
+Scheduler -> Executor:
+  {"type": "hint", "job_id": "...", "partition_key": "...", "handler_ref": "...", "priority": 0}
+  {"type": "command", "command_id": "...", "action": "pause|resume|drain|throttle", ...}
+  {"type": "heartbeat_req"}
+
+Executor -> Scheduler:
+  {"type": "claim_result", "job_id": "...", "status": "claimed|skipped|error"}
+  {"type": "job_result", "job_id": "...", "status": "succeeded|failed", ...}
+  {"type": "heartbeat_ack", "capacity": 42}
+  {"type": "command_ack", "command_id": "...", "status": "ok|rejected"}
 ```
 
-#### jobs (the hot table)
-```sql
-CREATE TABLE jobs (
-    job_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id       UUID NOT NULL,
-    schedule_id     UUID NOT NULL,
-    occurrence_id   UUID NOT NULL,
-    partition_key   TEXT NOT NULL,
-    partition_id    INT NOT NULL,
-    scheduled_time  TIMESTAMPTZ NOT NULL,
-    priority        INT NOT NULL DEFAULT 0,
-    state           TEXT NOT NULL DEFAULT 'queued',
-    payload         JSONB,
-    timeout_ms      INT NOT NULL DEFAULT 30000,
-    idempotency_key TEXT NOT NULL,
-    lease_holder    TEXT,
-    lease_expires_at TIMESTAMPTZ,
-    fencing_token   BIGINT,
-    retry_count     INT NOT NULL DEFAULT 0,
-    max_retries     INT NOT NULL DEFAULT 3,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (idempotency_key)
-);
+### 4.5 Backpressure Integration
 
--- Executor pull query: "give me queued jobs for my partition"
-CREATE INDEX idx_jobs_dispatch
-    ON jobs (partition_id, state, priority DESC, scheduled_time)
-    WHERE state = 'queued';
+Executors report capacity via heartbeat acks. The connection manager tracks this:
 
--- Lease expiry scan: find jobs with expired leases (recovery)
-CREATE INDEX idx_jobs_lease_expiry
-    ON jobs (lease_expires_at)
-    WHERE state = 'leased' AND lease_expires_at IS NOT NULL;
-
--- Tenant-scoped queries
-CREATE INDEX idx_jobs_tenant_state
-    ON jobs (tenant_id, state, scheduled_time);
+```go
+func (m *Manager) SendHint(job *Entry) error {
+    conn := m.routeToExecutor(job)
+    if conn == nil {
+        return ErrNoExecutor
+    }
+    if conn.capacity <= 0 {
+        return ErrBackpressure // leave job queued, will retry on next tick
+    }
+    conn.capacity--
+    return conn.Send(HintMessage(job))
+}
 ```
 
-#### runs
-```sql
-CREATE TABLE runs (
-    run_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    job_id          UUID NOT NULL REFERENCES jobs(job_id),
-    tenant_id       UUID NOT NULL,
-    attempt         INT NOT NULL,
-    state           TEXT NOT NULL DEFAULT 'started',
-    started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ended_at        TIMESTAMPTZ,
-    result_code     TEXT,
-    error           TEXT,
-    retry_at        TIMESTAMPTZ,
-    UNIQUE (job_id, attempt)
-);
+### 4.6 HTTP Upgrade Path
 
-CREATE INDEX idx_runs_retry
-    ON runs (tenant_id, retry_at)
-    WHERE retry_at IS NOT NULL AND state = 'timeout';
+The WebSocket endpoint lives alongside the existing chi router:
+
+```go
+// Added to api.NewRouter()
+r.Get("/ws/executor", wsconn.UpgradeHandler(wsManager))
 ```
 
-#### leases
-```sql
-CREATE TABLE leases (
-    lease_id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    resource_type   TEXT NOT NULL,
-    resource_id     TEXT NOT NULL,
-    holder          TEXT NOT NULL,
-    fencing_token   BIGINT NOT NULL DEFAULT 1,
-    expires_at      TIMESTAMPTZ NOT NULL,
-    renewed_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (resource_type, resource_id)
-);
-
-CREATE INDEX idx_leases_expiry
-    ON leases (expires_at)
-    WHERE expires_at > now();
-
-CREATE INDEX idx_leases_holder
-    ON leases (holder);
+Executors connect with:
+```
+GET /ws/executor?executor_id=...&partitions=1,2,3&capacity=100
+Upgrade: websocket
 ```
 
-#### dependencies and dependency_states
+### 4.7 Library Choice
+
+Use `github.com/coder/websocket` (formerly nhooyr.io/websocket) because:
+- Native `context.Context` support throughout (matches existing Go patterns)
+- Lighter API surface than gorilla/websocket
+- Actively maintained by Coder
+- Better fit for the push-hint pattern (context cancellation on disconnect)
+
+---
+
+## 5. Component Architecture: DAG Runtime Resolution
+
+### 5.1 Current State (v1.0)
+
+v1.0 has:
+- `depends_on JSONB` column on `schedule_definitions` storing upstream schedule IDs
+- `DetectCycle()` function in `internal/service/dag.go` for creation-time validation
+- No runtime enforcement -- jobs from dependent schedules fire regardless of upstream status
+
+### 5.2 v1.1 Addition: Runtime Resolution
+
+A new `DependencyResolver` component watches for job completions and gates dependent job release:
+
+```
+Job A completes (succeeded)
+        |
+        v
+DependencyResolver.OnJobComplete(jobA)
+        |
+    [query: what jobs depend on A's schedule?]
+        |
+    [for each dependent job in 'pending_deps' state:]
+        |
+    [check resolution mode (all/any/threshold)]
+        |
+    [if deps met: transition job to 'queued']
+        |
+    [if timeout: transition to 'dep_failed']
+```
+
+### 5.3 New Domain Types
+
+```go
+// internal/domain/dependency_state.go
+
+const (
+    DepStatePending DependencyStatus = "pending"
+    DepStateReady   DependencyStatus = "ready"
+    DepStateBlocked DependencyStatus = "blocked"
+    DepStateFailed  DependencyStatus = "failed"
+)
+
+type DependencyState struct {
+    ID              ulid.ULID
+    TenantID        ulid.ULID
+    JobID           ulid.ULID          // the dependent (downstream) job
+    ScheduleID      ulid.ULID
+    UpstreamJobID   *ulid.ULID         // specific upstream job (nil if not yet materialized)
+    UpstreamSchedID ulid.ULID          // upstream schedule
+    Status          DependencyStatus
+    Mode            string             // "all", "any", "threshold"
+    Threshold       *int               // for threshold mode
+    TimeoutAt       *time.Time
+    ResolvedAt      *time.Time
+    CreatedAt       time.Time
+    UpdatedAt       time.Time
+}
+```
+
+### 5.4 New DB Table
+
 ```sql
-CREATE TABLE dependencies (
-    dependency_id   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id       UUID NOT NULL,
-    from_ref_type   TEXT NOT NULL,  -- 'schedule' or 'job'
-    from_ref_id     UUID NOT NULL,
-    to_ref_type     TEXT NOT NULL,
-    to_ref_id       UUID NOT NULL,
-    mode            TEXT NOT NULL DEFAULT 'all',  -- all, any, threshold
+CREATE TABLE dependency_states (
+    dep_state_id    TEXT         NOT NULL,
+    tenant_id       TEXT         NOT NULL,
+    job_id          TEXT         NOT NULL,
+    schedule_id     TEXT         NOT NULL,
+    upstream_job_id TEXT,
+    upstream_sched_id TEXT       NOT NULL,
+    status          TEXT         NOT NULL DEFAULT 'pending',
+    mode            TEXT         NOT NULL DEFAULT 'all',
     threshold       INT,
     timeout_at      TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_deps_downstream
-    ON dependencies (tenant_id, from_ref_id, from_ref_type);
-
-CREATE INDEX idx_deps_upstream
-    ON dependencies (tenant_id, to_ref_id, to_ref_type);
-
-CREATE TABLE dependency_states (
-    dependency_state_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id           UUID NOT NULL,
-    to_job_id           UUID NOT NULL,
-    dependency_id       UUID NOT NULL,
-    state               TEXT NOT NULL DEFAULT 'pending',
-    resolved_at         TIMESTAMPTZ,
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_depstate_job
-    ON dependency_states (to_job_id, state);
+    resolved_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (dep_state_id, schedule_id)
+) PARTITION BY HASH (schedule_id);
+-- 16 hash partitions (matching existing pattern)
 ```
 
-#### dead_letters and audit_logs
+### 5.5 Integration Points
+
+The DAG resolver hooks into two places:
+
+1. **Job creation (Materializer):** When creating a job for a schedule with `depends_on`, create DependencyState rows and set job state to `pending_deps` instead of `queued`.
+
+2. **Job completion (Dispatcher):** After `handleSuccess()`, call `resolver.OnJobComplete(job)` to check if downstream jobs can be unblocked.
+
+**Materializer change:**
+
+```go
+// In buildJob(), check if schedule has depends_on
+if len(def.DependsOn) > 0 {
+    job.State = domain.JobStatePendingDeps  // NEW state
+    // Create dependency_state rows in same TX
+}
+```
+
+**New job state:** `pending_deps` added between creation and `queued`. The state machine becomes:
+
+```
+[*] --> pending_deps --deps_met--> queued --lease--> running --> ...
+                     --timeout--> dep_failed
+```
+
+### 5.6 Resolution Logic
+
+```go
+// internal/dag/resolver.go
+
+type Resolver struct {
+    depStateRepo DependencyStateRepository
+    jobRepo      JobRepository
+    txPool       TxBeginner
+    logger       *slog.Logger
+}
+
+func (r *Resolver) OnJobComplete(ctx context.Context, completedJob *domain.Job) error {
+    // 1. Find all dependency_states where upstream_sched_id = completedJob.ScheduleID
+    //    AND status = 'pending'
+    // 2. For each: update upstream_job_id, check if all/any/threshold conditions met
+    // 3. If met: transition dependent job from pending_deps -> queued
+    // 4. If timeout exceeded: transition to dep_failed
+}
+```
+
+---
+
+## 6. Component Architecture: Backpressure
+
+### 6.1 Current Backpressure (v1.0)
+
+v1.0 has per-executor concurrency limiting (semaphore in Dispatcher) and per-tenant concurrency checks. When capacity is full, jobs are left in `queued` state for later pickup.
+
+### 6.2 v1.1 Additions
+
+Three new backpressure mechanisms:
+
+**A. Wheel-level backpressure:** When the wheel's dispatch rate exceeds downstream capacity, slow the tick rate or batch-limit dispatches per tick.
+
+```go
+type BackpressureConfig struct {
+    MaxDispatchPerTick   int           // cap jobs dispatched per tick (default: 50)
+    SlowdownThreshold    float64       // queue depth ratio triggering slowdown
+    SaturationOverride   string        // misfire policy override under saturation
+    TenantQueueDepthMax  int           // per-tenant queue depth limit
+}
+```
+
+**B. Tenant-level queue depth:** Before the Materializer creates new jobs, check existing queued job count for the tenant. If above threshold, apply saturation override (switch misfire policy to `skip` or `next_only`).
+
+```go
+// In Materializer.processSchedule(), before creating jobs:
+queueDepth, _ := jobRepo.CountQueuedForTenant(ctx, def.TenantID)
+if queueDepth > cfg.TenantQueueDepthMax {
+    // Override misfire policy to skip/next_only for this tick
+}
+```
+
+**C. WebSocket capacity tracking:** Executors report capacity via heartbeat. When no executor has capacity, hints are suppressed and jobs stay queued.
+
+### 6.3 Integration Points
+
+| Backpressure Type | Where It Hooks | Existing vs New |
+|---|---|---|
+| Per-executor semaphore | Dispatcher.Dispatch() | Existing (v1.0) |
+| Per-tenant concurrency | Dispatcher.Dispatch() | Existing (v1.0) |
+| Max dispatch per tick | Wheel.Tick() | New |
+| Tenant queue depth | Materializer.processSchedule() | New |
+| WebSocket capacity | wsconn.Manager.SendHint() | New |
+| Saturation override | Materializer misfire policy | New |
+
+---
+
+## 7. Component Architecture: Control Plane Commands
+
+### 7.1 Design
+
+Control plane commands reuse the WebSocket channel. Commands are directed at executors (drain, throttle) or at partitions (pause, resume, rebalance).
+
+```go
+type Command struct {
+    CommandID   string          `json:"command_id"`
+    Action      string          `json:"action"`       // pause, resume, drain, rebalance, throttle
+    TargetType  string          `json:"target_type"`   // executor, partition, tenant
+    TargetID    string          `json:"target_id"`
+    Params      json.RawMessage `json:"params"`
+    TTL         time.Duration   `json:"ttl"`
+    IssuedAt    time.Time       `json:"issued_at"`
+}
+```
+
+### 7.2 Command Flow
+
+```
+Admin API (POST /v1/commands)
+        |
+        v
+CommandService (validate, persist to DB)
+        |
+        v
+wsconn.Manager.BroadcastCommand(cmd)
+        |
+   [to relevant executors via WS]
+        |
+        v
+Executor applies command locally
+        |
+   [ack/nack via WS]
+        |
+        v
+CommandService.UpdateStatus(ack)
+```
+
+### 7.3 Safety Requirements
+
+Per concepts.md: commands must include `command_id`, `version`, and `ttl` for idempotency and replay safety. The DB stores the command and its resolution status. The WebSocket is just the notification channel.
+
+### 7.4 New API Endpoints
+
+```
+POST   /v1/commands          -- issue a command
+GET    /v1/commands/{id}     -- check command status
+GET    /v1/commands           -- list recent commands
+```
+
+---
+
+## 8. Component Architecture: Observability
+
+### 8.1 Metrics
+
+Use `github.com/prometheus/client_golang` with a custom registry (not the default global registry) for testability.
+
+**Metric definitions:**
+
+```go
+// internal/metrics/metrics.go
+
+var (
+    DueLag = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+        Name:    "tick_due_lag_seconds",
+        Help:    "Seconds between scheduled_time and actual dispatch time",
+        Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60},
+    }, []string{"tenant_id", "schedule_type"})
+
+    JobLatency = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+        Name:    "tick_job_latency_seconds",
+        Help:    "End-to-end job execution latency",
+        Buckets: prometheus.DefBuckets,
+    }, []string{"tenant_id", "handler_ref", "status"})
+
+    RetryCount = prometheus.NewCounterVec(prometheus.CounterOpts{
+        Name: "tick_retry_total",
+        Help: "Total retry attempts",
+    }, []string{"tenant_id", "handler_ref"})
+
+    MisfireCount = prometheus.NewCounterVec(prometheus.CounterOpts{
+        Name: "tick_misfire_total",
+        Help: "Total misfires by policy action",
+    }, []string{"tenant_id", "policy", "action"})
+
+    LeaseChurn = prometheus.NewCounterVec(prometheus.CounterOpts{
+        Name: "tick_lease_churn_total",
+        Help: "Partition lease acquisitions and releases",
+    }, []string{"event_type"})  // acquired, renewed, expired, released
+
+    WheelSize = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+        Name: "tick_wheel_entries",
+        Help: "Current entries in memory time wheel",
+    }, []string{"partition_id"})
+
+    QueueDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+        Name: "tick_queue_depth",
+        Help: "Queued jobs per tenant",
+    }, []string{"tenant_id"})
+
+    WSConnections = prometheus.NewGauge(prometheus.GaugeOpts{
+        Name: "tick_ws_connections",
+        Help: "Active WebSocket executor connections",
+    })
+)
+```
+
+### 8.2 Instrumentation Points
+
+| Metric | Where Measured | Component Modified |
+|---|---|---|
+| Due lag | Wheel.Tick() at dispatch time | `internal/timewheel` |
+| Job latency | Dispatcher.processResult() | `internal/dispatch` |
+| Retry count | Dispatcher.handleRetry() | `internal/dispatch` |
+| Misfire count | Materializer.logMisfireDecision() | `internal/scheduler` |
+| Lease churn | Manager.acquireTargetPartitions(), renewCycle() | `internal/partition` |
+| Wheel size | Wheel.Add(), Wheel.Tick() | `internal/timewheel` |
+| Queue depth | periodic gauge update from DB query | `internal/metrics` |
+| WS connections | wsconn.Manager on connect/disconnect | `internal/wsconn` |
+
+### 8.3 /metrics Endpoint
+
+```go
+// Added to api.NewRouter()
+r.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+```
+
+Uses a custom registry passed through the dependency graph, not the global default.
+
+### 8.4 Structured Logging Enhancement
+
+The existing `log/slog` usage needs correlation fields added systematically. Use `slog.With()` to create contextual loggers:
+
+```go
+// At job dispatch entry point:
+logger := slog.With(
+    "tenant_id", job.TenantID.String(),
+    "schedule_id", job.ScheduleID.String(),
+    "job_id", job.ID.String(),
+    "run_id", runID.String(),
+    "partition_id", job.PartitionID,
+    "handler_ref", job.HandlerRef,
+)
+```
+
+This is a cross-cutting change applied to Materializer, Dispatcher, RecoveryScanner, DAG Resolver, and WheelManager. No new library needed -- `log/slog` already supports this pattern.
+
+---
+
+## 9. Component Architecture: History API
+
+### 9.1 Design
+
+A read-only API for querying job and run history with filtering.
+
+### 9.2 New Endpoints
+
+```
+GET /v1/history/jobs?schedule_id=...&status=...&from=...&to=...&page=...&limit=...
+GET /v1/history/jobs/{id}
+GET /v1/history/jobs/{id}/runs
+GET /v1/history/runs?job_id=...&status=...&from=...&to=...
+```
+
+### 9.3 Implementation
+
+```go
+// internal/history/service.go
+
+type Service struct {
+    jobRepo  JobQueryRepository
+    runRepo  RunQueryRepository
+    logger   *slog.Logger
+}
+
+type JobFilter struct {
+    TenantID   ulid.ULID
+    ScheduleID *ulid.ULID
+    Status     *string
+    From       *time.Time
+    To         *time.Time
+    Offset     int
+    Limit      int
+}
+```
+
+### 9.4 DB Indexes
+
 ```sql
-CREATE TABLE dead_letters (
-    dead_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id   UUID NOT NULL,
-    job_id      UUID NOT NULL,
-    final_error TEXT,
-    final_state TEXT,
-    payload     JSONB,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Composite index for history queries (jobs by tenant + time range)
+CREATE INDEX idx_jobs_tenant_time ON jobs (tenant_id, created_at DESC, schedule_id)
+WHERE state IN ('succeeded', 'failed', 'dead_lettered', 'timed_out', 'cancelled');
 
-CREATE INDEX idx_dead_tenant
-    ON dead_letters (tenant_id, created_at DESC);
-
-CREATE TABLE audit_logs (
-    audit_id    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id   UUID NOT NULL,
-    entity_type TEXT NOT NULL,
-    entity_id   UUID NOT NULL,
-    action      TEXT NOT NULL,
-    actor       TEXT,
-    details     JSONB,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX idx_audit_tenant
-    ON audit_logs (tenant_id, created_at DESC);
-
-CREATE INDEX idx_audit_entity
-    ON audit_logs (entity_type, entity_id, created_at DESC);
+-- Composite index for runs by job (already partially covered by FK)
+CREATE INDEX idx_runs_job_attempt ON runs (job_id, schedule_id, attempt DESC);
 ```
 
-### 8.3 PostgreSQL-Specific Optimizations
+### 9.5 Integration
 
-**Partial indexes:** Every high-volume index uses `WHERE state = 'queued'` or `WHERE state = 'due'` to keep index size small. As jobs complete, they leave the partial index automatically.
+This is a purely additive feature. No existing components change. New handler registered in `api.NewRouter()`, new service created in `main.go`.
 
-**SKIP LOCKED:** The `FOR UPDATE SKIP LOCKED` pattern is critical for the job dispatch query. Without it, concurrent executors contend on the same rows. With it, each executor skips rows locked by others and grabs the next available batch.
+---
 
-**Table partitioning (PostgreSQL native):** For the `jobs` and `occurrences` tables at very high volume, consider PostgreSQL declarative partitioning by `partition_id` or by time range (`created_at`). This keeps per-partition table scans fast and enables efficient data retention (drop old partitions).
+## 10. Component Architecture: Data Retention
+
+### 10.1 Design
+
+A background goroutine that periodically deletes old completed records based on configurable TTLs.
+
+```go
+// internal/retention/cleaner.go
+
+type Cleaner struct {
+    cfg    CleanerConfig
+    pool   *pgxpool.Pool
+    logger *slog.Logger
+}
+
+type CleanerConfig struct {
+    JobRetentionDays       int           // Default: 30
+    RunRetentionDays       int           // Default: 30
+    DeadLetterRetentionDays int          // Default: 90
+    AuditLogRetentionDays  int           // Default: 365
+    ScanInterval           time.Duration // Default: 1 hour
+    BatchSize              int           // Default: 1000
+}
+```
+
+### 10.2 Cleanup Strategy
+
+Use batched `DELETE ... WHERE created_at < ... LIMIT batch_size` with `pg_sleep(0.1)` between batches to avoid long-running transactions and lock contention.
 
 ```sql
--- Example: range partition jobs by month for retention
-CREATE TABLE jobs (
-    ...
-) PARTITION BY RANGE (created_at);
+-- Jobs: delete terminal-state jobs older than retention
+DELETE FROM jobs
+WHERE (job_id, schedule_id) IN (
+    SELECT job_id, schedule_id FROM jobs
+    WHERE state IN ('succeeded', 'cancelled', 'timed_out', 'dead_lettered')
+    AND created_at < NOW() - INTERVAL '30 days'
+    LIMIT 1000
+);
 
-CREATE TABLE jobs_2026_02 PARTITION OF jobs
-    FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+-- Runs: cascade from jobs or independent TTL
+DELETE FROM runs
+WHERE (run_id, schedule_id) IN (
+    SELECT run_id, schedule_id FROM runs
+    WHERE created_at < NOW() - INTERVAL '30 days'
+    LIMIT 1000
+);
 ```
 
-**Connection pooling:** Use PgBouncer or pgx pool (Go) with per-service connection limits. Scheduler workers need a small pool (5-10 connections per worker) for lease renewal and materialization. Executors need a larger pool scaled to `max_inflight` concurrent jobs.
+### 10.3 Integration
 
-**Advisory locks:** For lightweight coordination (e.g., singleton cron-like operations), PostgreSQL advisory locks (`pg_advisory_lock`) can supplement the lease table.
-
-### 8.4 Build Order Implication
-
-**Schema first.** The database schema is the foundation everything depends on. Build and migrate the schema before any service code. The build order for tables:
-
-1. `tenants` (no dependencies)
-2. `schedule_definitions`, `schedule_states` (depend on tenants)
-3. `leases` (no domain dependencies, needed by scheduler)
-4. `occurrences` (depend on schedule_definitions)
-5. `jobs`, `runs` (depend on occurrences)
-6. `dependencies`, `dependency_states` (depend on jobs)
-7. `dead_letters`, `audit_logs` (depend on jobs/schedules)
+Runs as a background goroutine started from `main.go`, similar to RecoveryScanner.RunPeriodic(). No dependency on other v1.1 features.
 
 ---
 
-## 9. Component Boundaries Summary
+## 11. Modified Startup/Shutdown Sequence
+
+### 11.1 New Startup Order
 
 ```
-+------------------------------------------------------------------+
-|                        CONTROL PLANE                              |
-|                                                                   |
-|  +-------------------+    +------------------+    +-------------+ |
-|  | Manager API       |    | DAG Validator    |    | Quota       | |
-|  | (HTTP/REST)       |--->| (cycle detect)   |    | Enforcer    | |
-|  | CRUD + validation |    +------------------+    +-------------+ |
-|  +--------+----------+                                            |
-|           |                                                       |
-+-----------|-------------------------------------------------------+
-            | writes definitions, states
-            v
-+------------------------------------------------------------------+
-|                     PERSISTENCE LAYER                             |
-|                                                                   |
-|  PostgreSQL                                                       |
-|  - schedule_definitions, schedule_states                          |
-|  - occurrences, jobs, runs                                        |
-|  - leases                                                         |
-|  - dependencies, dependency_states                                |
-|  - dead_letters, audit_logs                                       |
-|                                                                   |
-+------------------------------------------------------------------+
-            ^                              ^
-            | reads due schedules          | writes job results
-            | writes occurrences, jobs     | reads/writes leases
-            | reads/writes leases          |
-            |                              |
-+-----------|------------------------------|------------------------+
-|           |        DATA PLANE            |                        |
-|  +--------+----------+     +-------------+-------+               |
-|  | Scheduler Worker   |     | Dependency Resolver |               |
-|  | - lease mgmt       |     | - completion events |               |
-|  | - materialization   |     | - state transitions |               |
-|  | - time wheel        |     | - timeout checks    |               |
-|  | - hint broadcast    |     +---------------------+               |
-|  +--------+----------+                                            |
-|           |                                                       |
-+-----------+-------------------------------------------------------+
-            | WebSocket: hints + commands
-            v
-+------------------------------------------------------------------+
-|                      EXECUTION LAYER                              |
-|                                                                   |
-|  +-----------------------+                                        |
-|  | Executor              |                                        |
-|  | - pull-claim loop     |                                        |
-|  | - handler invocation  |                                        |
-|  | - result reporting    |                                        |
-|  | - retry engine        |                                        |
-|  +-----------------------+                                        |
-+------------------------------------------------------------------+
+ 1. Config (existing)
+ 2. Pools (existing)
+ 3. Migrations (existing) -- now includes v1.1 schema changes
+ 4. Partition bootstrap (existing)
+ 5. Lease manager (existing)
+ 6. Metrics registry (NEW)
+ 7. Dispatcher (existing, modified with metrics + structured logging)
+ 8. Recovery scanner (existing, modified with structured logging)
+ 9. WebSocket manager (NEW)
+10. Time wheel manager (NEW) -- depends on partition manager, dispatcher, WS manager
+11. DAG resolver (NEW) -- depends on dispatcher (hooks into completion)
+12. Materializer (existing, modified to use wheel inserter)
+13. API router (existing, modified with new routes: /metrics, /ws/executor, /v1/history, /v1/commands)
+14. History service + handler (NEW)
+15. Retention cleaner (NEW)
+16. HTTP server (existing)
+17. Mark ready (existing)
 ```
 
-### What Talks to What
-
-| Source | Destination | Protocol | Purpose |
-|--------|------------|----------|---------|
-| Client | Manager API | HTTP/REST | Schedule CRUD |
-| Manager | PostgreSQL | SQL | Write definitions, states, audit logs |
-| Scheduler Worker | PostgreSQL | SQL | Read due schedules, write occurrences/jobs, manage leases |
-| Scheduler Worker | Executor | WebSocket | Push hints, control commands |
-| Executor | PostgreSQL | SQL | Lease jobs (`FOR UPDATE SKIP LOCKED`), write runs |
-| Executor | Handler | HTTP/gRPC | Invoke task handler with payload |
-| Dependency Resolver | PostgreSQL | SQL | Read completion events, update dependency states |
-
----
-
-## 10. Data Flow
-
-### Schedule Creation to Job Execution (Complete Path)
+### 11.2 New Shutdown Order
 
 ```
-1. Client --> Manager API: CreateSchedule(definition)
-2. Manager: validate cron/type, check DAG, enforce quota
-3. Manager --> DB: INSERT schedule_definitions, INSERT schedule_states(next_fire_time)
-4. Manager --> DB: INSERT audit_logs
-
-5. Scheduler Worker (owns partition): poll schedule_states WHERE next_fire_time <= now()
-6. Scheduler Worker: compute occurrences from definition, apply misfire policy
-7. Scheduler Worker --> DB: INSERT occurrences (with dedupe_key UNIQUE constraint)
-8. Scheduler Worker --> DB: INSERT jobs (state='queued', idempotency_key UNIQUE)
-9. Scheduler Worker --> DB: UPDATE schedule_states SET next_fire_time = next()
-
-10. Scheduler Worker --> Executor (WebSocket): hint("jobs available, partition=X")
-
-11. Executor --> DB: UPDATE jobs SET state='leased' ... FOR UPDATE SKIP LOCKED
-12. Executor: invoke handler(payload, idempotency_key)
-13. Executor --> DB: INSERT runs(state='started')
-14. Executor: receive handler result
-15. Executor --> DB: UPDATE runs SET state='completed', UPDATE jobs SET state='succeeded'
-
-16. Dependency Resolver: detect job completion
-17. Dependency Resolver --> DB: UPDATE dependency_states SET state='ready'
-18. Dependency Resolver: release dependent jobs (state -> 'queued')
-```
-
-### Partition Rebalance Flow
-
-```
-1. Worker A dies (or lease expires)
-2. Worker B: scan leases WHERE expires_at < now()
-3. Worker B --> DB: acquire lease (fencing_token incremented)
-4. Worker B --> DB: load all 'due' occurrences for partition
-5. Worker B: rebuild memory wheel from loaded occurrences
-6. Worker B: apply misfire policy to past-due occurrences
-7. Worker B: resume normal tick processing
+ 1. HTTP server (stop accepting requests)
+ 2. WebSocket manager (close all connections, drain pending messages)
+ 3. Materializer (stop producing)
+ 4. Time wheel manager (stop ticks, drain wheels)
+ 5. DAG resolver (stop watching)
+ 6. Dispatcher (drain in-flight jobs)
+ 7. Retention cleaner (stop)
+ 8. Recovery scanner (stop)
+ 9. Lease manager (release all)
+10. Raft node (shutdown)
+11. Pools (close)
 ```
 
 ---
 
-## 11. Suggested Build Order
+## 12. Data Flow Diagrams (v1.1)
 
-The build order follows dependency chains. Each phase produces a testable, functional increment.
-
-### Phase 1: Foundation (Schema + Core Domain)
-**What:** Database schema, migrations, domain models, configuration
-**Why first:** Everything depends on the schema and domain types
-**Produces:** Runnable migrations, Go structs for all entities, config loading
-**Dependencies:** None
-
-### Phase 2: Lease Infrastructure
-**What:** Lease table operations (acquire, renew, release, fencing), partition assignment
-**Why second:** Every data plane operation is gated by lease ownership
-**Produces:** Tested lease manager with split-brain prevention
-**Dependencies:** Phase 1 (schema)
-
-### Phase 3: Control Plane (Manager API)
-**What:** Schedule CRUD API, definition validation, DAG validation, quota enforcement, audit logging
-**Why third:** Establishes API contracts and produces the data that scheduler consumes
-**Produces:** HTTP API that can create/update/pause/delete schedules
-**Dependencies:** Phase 1 (schema), Phase 2 (lease infra for fencing, optional)
-
-### Phase 4: Occurrence Materialization (DB-only)
-**What:** Scheduler loop that polls `schedule_states.next_fire_time`, computes occurrences, applies misfire policy, inserts jobs
-**Why fourth:** Core scheduling logic, but initially without time wheel optimization
-**Produces:** Functional scheduler that creates jobs at the right time (with poll-based latency)
-**Dependencies:** Phase 1 (schema), Phase 2 (lease ownership), Phase 3 (schedule definitions exist)
-
-### Phase 5: Executor Pull Loop
-**What:** Executor that polls for queued jobs, leases them (`SKIP LOCKED`), invokes handlers, reports results
-**Why fifth:** Completes the end-to-end flow from schedule creation to job execution
-**Produces:** Full schedule-to-execution pipeline (pull-only, no WebSocket yet)
-**Dependencies:** Phase 1-4 (jobs must exist in DB)
-
-### Phase 6: Time Wheel Optimization
-**What:** Memory time wheel, promotion loop, reconciliation on restart/rebalance
-**Why sixth:** Performance optimization on top of the working DB-only path
-**Produces:** Lower dispatch latency, reduced DB load on the hot path
-**Dependencies:** Phase 4 (occurrence materialization must work without wheel)
-
-### Phase 7: WebSocket Infrastructure
-**What:** WebSocket server in scheduler, connection management, hint broadcasting, control commands
-**Why seventh:** Latency optimization and operational control on top of the working pull path
-**Produces:** Near-instant job dispatch, graceful drain/rebalance commands
-**Dependencies:** Phase 5 (executor pull loop works without WebSocket)
-
-### Phase 8: Dependency Resolution
-**What:** Dependency resolver service (or co-located logic), DAG tracking, completion events, timeout enforcement
-**Why eighth:** Additive feature that gates job dispatch based on upstream completion
-**Produces:** DAG-style job workflows with all/any/threshold resolution
-**Dependencies:** Phase 5 (job execution and completion must work)
-
-### Phase 9: Observability + Operations
-**What:** Metrics (due lag, queue depth, lease churn), tracing (schedule->occurrence->job->run), audit log queries, data retention
-**Why last:** Cross-cutting concerns that instrument the existing system
-**Produces:** Production-ready observability and operational tooling
-**Dependencies:** All prior phases (instruments existing code paths)
-
-### Build Order Dependency Graph
+### 12.1 Happy Path: Job Execution via WebSocket
 
 ```
-Phase 1: Schema + Domain
-    |
-    v
-Phase 2: Lease Infrastructure
-    |
-    +------+------+
-    |             |
-    v             v
-Phase 3:      Phase 4:
-Manager API   Materialization (DB-only)
-    |             |
-    +------+------+
-           |
-           v
-       Phase 5: Executor Pull Loop
-           |
-     +-----+-----+
-     |           |
-     v           v
-Phase 6:     Phase 7:
-Time Wheel   WebSocket
-     |           |
-     +-----+-----+
-           |
-           v
-       Phase 8: Dependency Resolution
-           |
-           v
-       Phase 9: Observability
+Schedule fires at T
+        |
+Materializer.processSchedule()
+        |
+    [TX: insert occurrence + job (state=queued)]
+        |
+    [commit]
+        |
+Wheel.Add(job entry)
+        |
+    [1-second tick fires at T]
+        |
+Wheel.Tick() -> dequeue job entry
+        |
+    [route: WS executor available?]
+        |  YES                      |  NO (in-process handler)
+        v                           v
+wsconn.SendHint(job)        Dispatcher.Dispatch(req)
+        |                           |
+   [WS: hint message]         [existing flow]
+        |
+Executor receives hint
+        |
+    [SELECT job WHERE job_id = X
+     AND state = 'queued'
+     FOR UPDATE SKIP LOCKED]
+        |
+    [claim: UPDATE state = 'running']
+        |
+Execute handler
+        |
+    [WS: job_result message]
+        |
+Dispatcher.processResult()
+        |
+    [success/retry/dead-letter]
+        |
+DAG Resolver.OnJobComplete()
+        |
+    [unblock downstream jobs if deps met]
+```
+
+### 12.2 Partition Rebalance Flow
+
+```
+New node joins cluster
+        |
+Raft FSM -> onChange -> Ring.UpdateMembers()
+        |
+Ring recalculates partition assignments
+        |
+Manager.renewCycle() detects new targets
+        |
+Manager.acquireTargetPartitions()
+        |
+    [acquire leases for new partitions]
+        |
+Manager emits PartitionGained events
+        |
+WheelManager.OnPartitionGained(partID, token)
+        |
+    [create wheel for partition]
+    [load minute-buckets from DB]
+    [reconcile: skip already-running jobs]
+    [start tick + promotion loops]
+        |
+RecoveryScanner.ScanPartitions()
+        |
+    [fail stale running jobs]
+    [re-dispatch orphaned queued jobs]
+```
+
+### 12.3 Backpressure Flow
+
+```
+Executor reports capacity=0 via WS heartbeat
+        |
+wsconn.Manager updates conn.capacity = 0
+        |
+Wheel.Tick() -> dequeue job -> wsconn.SendHint()
+        |
+    [ErrBackpressure: all executors full]
+        |
+Job stays in 'queued' state in wheel
+        |
+    [next tick: retry hint dispatch]
+        |
+    [if still full after N ticks: metrics.BackpressureCount++]
+        |
+Meanwhile: Materializer checks queue depth
+        |
+    [queue depth > threshold for tenant]
+        |
+    [override misfire policy to skip/next_only]
+        |
+    [log structured warning with tenant_id, queue_depth]
 ```
 
 ---
 
-## 12. Key Architectural Risks and Mitigations
+## 13. Anti-Patterns to Avoid
 
-| Risk | Mitigation | Phase |
-|------|-----------|-------|
-| Split-brain on partition ownership | Fencing tokens on all writes, lease validation in every DB mutation | Phase 2 |
-| Duplicate occurrence materialization | `dedupe_key` UNIQUE constraint in DB, idempotent insert pattern | Phase 4 |
-| Memory wheel diverges from DB | DB is always authoritative; wheel rebuilt from DB on any doubt; reconciliation on restart | Phase 6 |
-| WebSocket connection storms on rebalance | Exponential backoff on reconnect, connection rate limiting | Phase 7 |
-| Dependency resolution storms (fan-out) | Batch dependency state updates, DAG depth limits, fan-out warnings | Phase 8 |
-| Lease flapping under load | Conservative TTL (30s), churn rate monitoring, backoff on renewal failure | Phase 2 |
-| DB connection exhaustion | PgBouncer or pgx pool with strict limits, separate pools per service role | Phase 1 |
+### Anti-Pattern 1: Time Wheel as Source of Truth
+
+**What:** Treating in-memory wheel state as authoritative.
+**Why bad:** Node crash loses all wheel state. Partition rebalance creates split-brain risk.
+**Instead:** Wheel is a cache. DB is truth. On any ambiguity, re-read from DB. Promotion loop is the reconciliation mechanism.
+
+### Anti-Pattern 2: Synchronous WebSocket Dispatch
+
+**What:** Blocking the wheel tick loop waiting for executor ack.
+**Why bad:** One slow executor blocks all jobs for that tick. Head-of-line blocking.
+**Instead:** Hints are fire-and-forget. Send to buffered channel on Conn. If channel full, treat as backpressure. Executor claims asynchronously from DB.
+
+### Anti-Pattern 3: Fat WebSocket Messages
+
+**What:** Sending full job payload over WebSocket hint.
+**Why bad:** Large payloads overwhelm the WS channel. Executor needs to read from DB anyway for authoritative state.
+**Instead:** Hints contain only routing metadata: job_id, partition_key, handler_ref, priority. Executor fetches full job from DB during claim.
+
+### Anti-Pattern 4: Global DAG Resolution
+
+**What:** Single global resolver that processes all dependency events.
+**Why bad:** Bottleneck. No partition isolation. Cross-partition dependency creates ordering issues.
+**Instead:** Resolver runs per-partition. Dependencies that cross partitions use DB-based async resolution (write to dependency_states, pick up on next tick).
+
+### Anti-Pattern 5: Unbounded Retention Deletes
+
+**What:** `DELETE FROM jobs WHERE created_at < X` without LIMIT.
+**Why bad:** Long-running transaction, table-level lock escalation, replication lag spike.
+**Instead:** Batch deletes with LIMIT + sleep between batches. Use partial index on terminal states to avoid scanning active rows.
 
 ---
 
-## 13. Quality Gate Verification
+## 14. Scalability Considerations
 
-- [x] **Components clearly defined with boundaries:** Manager (control plane), Scheduler Worker (data plane), Executor (execution layer), Dependency Resolver (resolution), PostgreSQL (persistence). Each has explicit responsibilities and interfaces.
-- [x] **Data flow direction explicit:** Section 10 traces the complete path from schedule creation through occurrence materialization, job dispatch, execution, and dependency resolution, with every DB read/write direction documented.
-- [x] **Build order implications noted:** Every section (2-8) ends with a build order implication. Section 11 synthesizes these into a 9-phase build order with an explicit dependency graph showing what can be parallelized and what must be sequential.
+| Concern | At 100 tenants | At 10K tenants | At 100K tenants |
+|---|---|---|---|
+| Wheel memory | ~10MB (60 slots x 256 partitions, sparse) | ~100MB | Shard across more nodes |
+| WS connections | 10-50 executors, single manager | 100-500, need connection routing | Connection proxy layer |
+| DB minute-bucket queries | Fast, partition-pruned | Add read replicas for history | Table partitioning by time |
+| DAG resolution | Inline in tick loop | Async worker pool | Dedicated resolver service |
+| Metrics cardinality | ~1K series | ~100K series | Drop tenant_id label, aggregate |
+| Retention cleanup | Minutes per scan | Hours per scan | Partition by time for DROP PARTITION |
 
 ---
 
-*Architecture research completed: 2026-02-21*
-*Source: Domain expertise in distributed systems, scheduling architectures, PostgreSQL performance patterns, and WebSocket communication. Grounded in Tick Engine concepts.md and project specification.*
+## 15. Suggested Build Order
+
+The features have the following dependency chain:
+
+```
+Structured Logging (foundation, no deps)
+        |
+Observability Metrics (foundation, no deps)
+        |
+        +---> Time Wheel (needs metrics for instrumentation)
+        |         |
+        |         +---> WebSocket Dispatch (needs wheel for hint source)
+        |         |         |
+        |         |         +---> Control Plane Commands (needs WS channel)
+        |         |         |
+        |         |         +---> Backpressure (needs WS capacity tracking + wheel)
+        |         |
+        |         +---> DAG Resolution (needs job completion hooks from dispatcher)
+        |
+History API (no deps, purely additive)
+        |
+Data Retention (no deps, purely additive)
+```
+
+### Recommended Phase Order
+
+1. **Structured Logging + Observability** -- Foundation for everything else. Cross-cutting. Retrofitting later is painful.
+2. **Time Wheel** -- Core runtime change. Replaces the hot path (Materializer -> DB scan -> dispatch) with (Materializer -> wheel -> dispatch).
+3. **WebSocket Dispatch** -- Builds on wheel (wheel fires, WS delivers). Needs backpressure design thought upfront.
+4. **DAG Runtime Resolution** -- Needs new domain types, new DB table, hooks into Materializer + Dispatcher. Independent of WS.
+5. **Backpressure** -- Ties together wheel dispatch rate + WS capacity + tenant queue depth. Needs all three to be meaningful.
+6. **Control Plane Commands** -- Reuses WS channel. Lower priority; system works without it.
+7. **History API** -- Purely additive, no dependencies, can be done anytime.
+8. **Data Retention** -- Purely additive, no dependencies, should be last (needs history queries to exist first for validation).
+
+### Rationale
+
+- Logging/metrics first because every subsequent phase should emit metrics and use structured logging from the start. Retrofitting is expensive and error-prone.
+- Time wheel before WebSocket because the wheel is the dispatch source. Without the wheel, WebSocket has no efficient hint source (would be polling DB, defeating the purpose).
+- DAG resolution is semi-independent but needs the Dispatcher completion hook, which exists already. Can be built in parallel with WebSocket.
+- Backpressure is a synthesis feature -- it needs wheel, WS, and tenant queue depth to all exist.
+- History and retention are leaf features with no upstream dependencies.
+
+---
+
+## 16. Sources
+
+- Existing codebase analysis: all files in `/Users/lee/Workspace/oss/tick-engine/internal/`
+- [RussellLuo/timingwheel](https://github.com/RussellLuo/timingwheel) -- Go hierarchical timing wheel (Kafka-inspired)
+- [Ratas hierarchical timer wheel](https://www.snellman.net/blog/archive/2016-07-27-ratas-hierarchical-timer-wheel/) -- Timer wheel theory
+- [coder/websocket](https://github.com/coder/websocket) -- Minimal Go WebSocket library (recommended)
+- [Prometheus client_golang](https://pkg.go.dev/github.com/prometheus/client_golang/prometheus) -- Go Prometheus client
+- [slog-context](https://github.com/veqryn/slog-context) -- Context-based slog attribute propagation (reference, not necessarily needed)
+- [Go structured logging with slog](https://go.dev/blog/slog) -- Official slog guide
+- [Go WebSocket comparison 2025](https://amf-co.com/which-golang-websocket-library-should-you-use-in-2025/) -- Library comparison
+- [Dependency graph resolution in Go](https://dnaeon.github.io/dependency-graph-resolution-algorithm-in-go/) -- DAG resolution pattern
+- concepts.md from project root (authoritative design document)

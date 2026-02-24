@@ -1,588 +1,315 @@
-# Pitfalls: Distributed Scheduling System (Tick Engine)
+# Pitfalls Research: v1.1 Runtime Engine
 
-**Research Date:** 2026-02-21
-**Dimension:** Common mistakes and critical failure modes in distributed scheduling systems
-**Project Context:** Go-based distributed scheduler with PostgreSQL, two-tier time wheel, WebSocket executor transport, DAG dependencies, lease-based partitioning, targeting ~1000 QPS per node
+**Domain:** Adding time wheel, WebSocket dispatch, DAG resolution, observability, backpressure, control plane, structured logging, history API, and data retention to an existing distributed scheduling engine (17.8k LOC Go, PostgreSQL)
+**Researched:** 2026-02-24
+**Confidence:** HIGH (domain expertise + codebase analysis + verified patterns)
 
 ---
 
-## 1. Time Wheel Implementation Pitfalls
+## Critical Pitfalls
 
-### 1.1 Promotion Window Race with Tick Advancement
+### Pitfall 1: Time Wheel Promotion Race with Existing Materializer Tick Loop
 
-**What goes wrong:** The promotion loop loads DB buckets into the memory wheel while the tick goroutine simultaneously advances and dequeues. If promotion and tick are not synchronized, a task can be promoted into a slot that the tick has already passed, causing it to sit in the wheel until the next full rotation (or forever in a non-wrapping wheel).
+**What goes wrong:**
+The existing `Materializer.Run()` uses a `time.NewTicker(cfg.TickSize)` to drive the materialization loop (materializer.go:115-128). When the time wheel is layered on top, a second ticker drives wheel advancement. These two tickers drift relative to each other. A job is promoted from the DB minute-bucket into the memory wheel at slot T+2, but by the time promotion completes, the wheel tick has already advanced past T+2. The job sits in the wheel until the next full rotation (or forever in a non-wrapping wheel). Under load, promotion batches take longer, widening the race window.
+
+**Why it happens:**
+The materializer currently owns the entire lifecycle: query due schedules, compute occurrences, insert jobs, dispatch. Adding a memory wheel creates a second time-driven path that must coordinate with the existing ticker. Developers treat the wheel as an independent optimization without integrating it into the existing tick coordination.
+
+**How to avoid:**
+- Use a single goroutine event loop (channel-based) that serializes both promotion and tick advancement. Do not use two independent `time.Ticker` instances.
+- After each promotion batch, check for tasks with `scheduledTime <= now` and dispatch them immediately rather than inserting into already-passed slots.
+- The existing `Materializer.tick()` method (materializer.go:137-150) should become the coordination point: wheel promotion happens within the same tick cycle, not as a parallel goroutine.
 
 **Warning signs:**
-- Sporadic tasks fire exactly one wheel rotation late (e.g., 60 seconds late in a 60-slot wheel)
-- Lateness correlates with promotion batch size (larger batches take longer, more likely to race)
-- Problem disappears under low load and reappears under high load
+- Sporadic jobs fire exactly one wheel rotation late (e.g., 60s late in a 60-slot wheel)
+- Lateness correlates with promotion batch size
+- Problem appears under load but not in unit tests with mock clocks
 
-**Prevention strategy:**
-- Promote into slots that are strictly ahead of the current tick pointer, never into the current or past slots
-- Use a "promotion fence": after loading a batch, check if any loaded tasks have `scheduled_time <= now`; dispatch those immediately instead of inserting into the wheel
-- Protect tick advancement and promotion with a mutex or use a single-goroutine event loop (Go channel-based) to serialize wheel mutations
-
-**Phase:** Core implementation (time wheel module). Must be correct before any integration testing.
+**Phase to address:**
+Time Wheel phase -- the very first phase of v1.1. The tick coordination design must be settled before any wheel code is written.
 
 ---
 
-### 1.2 Memory Wheel Drift from DB Source of Truth
+### Pitfall 2: Memory Wheel Ignores Schedule State Changes from Manager API
 
-**What goes wrong:** The memory wheel and DB diverge silently. A schedule is paused or canceled via the Manager API, but the corresponding occurrence is already loaded into the memory wheel. The wheel fires the task anyway because it never re-checks DB state before dispatch.
+**What goes wrong:**
+The existing Manager API (handler/schedule.go) can pause, resume, cancel, or update schedules at any time. These mutations go to the DB. But once an occurrence is promoted into the memory wheel, the wheel has no mechanism to learn that the schedule was paused. The wheel fires the job anyway. The user pauses a schedule and still sees it execute once.
+
+This is particularly dangerous because the existing `processPartition` (materializer.go:153-177) only checks the fencing token, not the schedule's current state. If the wheel bypasses `processPartition` and dispatches directly, the schedule state check is skipped entirely.
+
+**Why it happens:**
+The memory wheel is designed as a "read-ahead cache" of the DB, but unlike a cache, it has no invalidation path. The existing system has no pub/sub or event bus between the Manager API and the Scheduler loop -- they communicate only through the DB.
+
+**How to avoid:**
+- Before dispatching any job from the wheel, perform a lightweight DB check: `SELECT state FROM schedule_states WHERE schedule_id = $1 AND partition_id = $2`. This is a point read on a primary key and costs <1ms.
+- Alternatively, introduce an in-process invalidation channel: when the Manager API mutates a schedule on this node, publish the schedule_id to a channel that the wheel consumes to remove stale entries. This only covers same-node mutations; cross-node mutations still require the DB check.
+- Keep wheel entries minimal (occurrence_id + scheduled_time only); resolve full context from DB at dispatch time.
 
 **Warning signs:**
 - Paused schedules still fire once after pause
 - Canceled one-time tasks execute despite cancellation
-- No mechanism to invalidate wheel entries
+- Tests that mock the clock but not the Manager API pass, but integration tests fail
 
-**Prevention strategy:**
-- Before dispatching any task from the wheel, perform a lightweight DB state check: verify the occurrence is still `due` and the schedule is still `active`
-- Implement a "wheel invalidation" channel: when the Manager API mutates a schedule, publish an invalidation event that the scheduler's wheel can consume to remove or skip stale entries
-- Keep the wheel entries minimal (occurrence_id + scheduled_time only); always resolve full state from DB at dispatch time
-
-**Phase:** Core implementation. The invalidation channel can be deferred to Phase 2 if the DB re-check on dispatch is implemented in Phase 1.
+**Phase to address:**
+Time Wheel phase. The DB re-check on dispatch must be in the first implementation. The invalidation channel can be deferred to the WebSocket/Control Plane phase.
 
 ---
 
-### 1.3 Non-Power-of-Two Wheel Sizes Causing Slot Calculation Bugs
+### Pitfall 3: WebSocket Push-Hint Goroutine Blocks on Slow Executor, Starving Control Commands
 
-**What goes wrong:** Classic hierarchical time wheels (Hashed and Hierarchical Timing Wheels, Varghese & Lauck) assume power-of-two slot counts for efficient modular arithmetic. Using arbitrary slot counts (e.g., 60 slots for "one per second in a minute") introduces off-by-one errors in slot calculation, especially at wheel boundaries.
+**What goes wrong:**
+The existing `Dispatcher.Dispatch()` (dispatcher.go:148-212) is non-blocking -- it uses a semaphore (`d.sem`) and returns immediately if capacity is full. The WebSocket push-hint channel introduces a new write path. If the scheduler sends hints faster than an executor consumes them, the per-connection write goroutine blocks on `conn.WriteMessage()`. Since gorilla/websocket does not support concurrent writes (it panics on concurrent write attempts), a single write goroutine handles both hints and control commands (pause/drain/rebalance). When the hint write blocks, control commands are also blocked. An operator sends "drain" but the executor never receives it because the hint queue is backed up.
+
+**Why it happens:**
+Gorilla/websocket has a well-documented limitation: `Close` and `WriteControl` can be called concurrently with other methods, but `WriteMessage` cannot. Developers use a single write pump goroutine (the standard pattern), but put both hints and commands into the same channel without priority separation.
+
+**How to avoid:**
+- Use a per-connection bounded channel for hints: `hintChan := make(chan Hint, 100)`. If the channel is full, drop the hint (hints are best-effort by design per PROJECT.md: "Push-hint / pull-claim dispatch pattern (hints are best-effort, DB lease is authoritative)").
+- Use a separate priority channel for control commands: `cmdChan := make(chan Command, 10)`. The write pump goroutine selects from cmdChan first, then hintChan.
+- Set write deadlines: `conn.SetWriteDeadline(time.Now().Add(5*time.Second))`. If the deadline fires, close the connection and force reconnect.
+- Monitor per-connection hint queue depth as a Prometheus metric.
 
 **Warning signs:**
-- Tasks fire one tick early or late at wheel wrap-around points
-- Inconsistent behavior when `scheduled_time % slot_count` has edge-case remainders
-- Tests pass for mid-wheel slots but fail for slot 0 or the last slot
+- Control commands (pause, drain) take >5s to take effect
+- Scheduler goroutine count grows unboundedly (blocked write goroutines)
+- Memory usage on scheduler grows linearly with number of slow executors
 
-**Prevention strategy:**
-- Use power-of-two slot counts (64, 128, 256) with bitwise masking for O(1) slot calculation
-- If using 60-slot wheels for human-readable alignment, exhaustively test slot 0, slot 59, and the wrap-around transition
-- Separate "time to slot" mapping into a pure function with comprehensive unit tests covering DST transitions, leap seconds, and boundary conditions
-
-**Phase:** Core implementation (time wheel data structure).
+**Phase to address:**
+WebSocket Transport phase. The two-channel pattern (hints vs. commands) must be the architecture from day one, not retrofitted.
 
 ---
 
-### 1.4 Wheel Rebuild on Rebalance Dropping In-Flight Tasks
+### Pitfall 4: DAG Cycle Created by Concurrent Schedule Updates Bypassing Existing Cycle Detection
 
-**What goes wrong:** When a partition moves from Worker A to Worker B, Worker A destroys its in-memory wheel for that partition. Worker B rebuilds from DB. But tasks that were dequeued from Worker A's wheel and are mid-dispatch (between dequeue and DB state update) are lost -- they are no longer in the wheel and not yet updated in DB.
+**What goes wrong:**
+The existing `DAGValidator` (service/dag.go) performs cycle detection at schedule creation time. It queries the current dependency graph, adds the proposed edge, and checks for cycles. But two concurrent requests can each pass validation independently: Request 1 adds A->B (no cycle), Request 2 adds B->A (no cycle yet because A->B is not committed). Both commit, creating the cycle A->B->A. The dependency resolver then enters an infinite wait or deadlock.
+
+This is specifically dangerous in v1.1 because the DAG resolution phase adds **runtime** enforcement. In v1.0, cycles were only a definition-time concern. In v1.1, a cycle means jobs are permanently stuck in `pending` with no timeout (unless configured).
+
+**Why it happens:**
+The existing cycle detection runs within a regular transaction (not serializable). PostgreSQL's default `READ COMMITTED` isolation level allows both transactions to read the same snapshot of the dependency table, missing each other's uncommitted inserts.
+
+**How to avoid:**
+- Perform cycle detection within a `SERIALIZABLE` transaction, or use `SELECT ... FOR UPDATE` on all rows in the affected subgraph to create a serialization point.
+- Add a periodic background cycle detection sweep (every 60s) as a safety net. If a cycle is found, mark affected jobs as `failed` with error "dependency cycle detected".
+- Implement a dependency wait timeout (mandatory, not optional): if a job has been in `pending` dependency state for longer than `max_dependency_wait`, mark it as `failed`. This prevents infinite hangs even if a cycle slips through.
 
 **Warning signs:**
-- Tasks disappear during rebalance events (not duplicated, not fired -- just gone)
-- Problem is intermittent and correlates with rebalance timing
-- Overdue reconciliation loop eventually catches them, but with significant delay
+- Jobs stuck in `pending` state for longer than any configured timeout
+- Dependency resolver logs show circular references in resolution attempts
+- Problem only occurs under concurrent schedule modifications (hard to reproduce)
 
-**Prevention strategy:**
-- Implement a "drain before release" protocol: when a worker loses a partition lease, it stops dequeuing new tasks but completes all in-flight dispatches before releasing ownership
-- Use a reconciliation sweep after wheel rebuild: scan DB for `due` occurrences in the past promotion window that are not in the new wheel
-- Track in-flight dispatch count per partition; block lease release until count reaches zero or timeout
-
-**Phase:** Partition management module. Must be designed alongside the lease/rebalance protocol, not retrofitted.
+**Phase to address:**
+DAG Resolution phase. The serializable transaction for cycle detection should be implemented first, before the runtime resolver. The background sweep and mandatory timeout are defense-in-depth.
 
 ---
 
-## 2. PostgreSQL Performance Traps at High QPS
+### Pitfall 5: Metric Cardinality Explosion from tenant_id + schedule_id + handler_ref Labels
 
-### 2.1 Hot Row Contention on schedule_states.next_fire_time
+**What goes wrong:**
+The existing codebase logs `tenant_id`, `schedule_id`, `job_id`, and `handler_ref` as structured log fields (visible throughout dispatcher.go and materializer.go). When adding Prometheus metrics, developers naturally reuse these as label values: `job_dispatch_total{tenant_id="X", schedule_id="Y", handler_ref="Z"}`. With 100 tenants, 1000 schedules, and 50 handlers, this creates 5,000,000 time series. Prometheus ingestion slows, memory consumption explodes, and the monitoring system itself becomes the bottleneck -- exactly when you need it most.
 
-**What goes wrong:** Every tick cycle, the scheduler scans `schedule_states` by `next_fire_time` to find due schedules. After materializing occurrences, it updates `next_fire_time` to the next value. At 1000 QPS with many schedules firing per second, this creates massive write contention on the same rows and index pages, causing lock waits and deadlocks.
+**Why it happens:**
+The existing `slog` structured logging uses these fields for debugging, and they are extremely useful for log correlation. Developers assume the same fields should appear on metrics. But logs are sampled/rotated while metrics are retained as time series. The cardinality constraints are fundamentally different.
+
+**How to avoid:**
+- Metrics use only bounded labels: `tenant_id` (bounded by tenant count), `handler_ref` (bounded by handler count), `state` (bounded by enum), `misfire_policy` (bounded by enum). Never use `schedule_id`, `job_id`, `run_id`, or `occurrence_id` as metric labels.
+- Use histograms for latency distribution (not per-entity gauges).
+- Define a label allowlist in code and enforce it with a custom `prometheus.Registerer` wrapper that rejects metrics with non-allowlisted labels.
+- Add a Prometheus alert on `prometheus_tsdb_symbol_table_size_bytes` to detect cardinality growth early.
+- Keep `schedule_id` and `job_id` in logs only, where they are invaluable for debugging.
 
 **Warning signs:**
-- `pg_stat_activity` shows many queries waiting on `ScheduleStatePKey` or the `next_fire_time` index
-- `deadlock_timeout` errors in logs correlating with tick frequency
-- Throughput plateaus well below 1000 QPS despite available CPU/memory
+- Prometheus memory usage grows faster than data volume
+- `prometheus_tsdb_head_series` exceeds 100K and climbing
+- Grafana dashboards become slow or unresponsive
+- Prometheus scrape duration exceeds 10s
 
-**Prevention strategy:**
-- Partition the scan: each scheduler worker only scans schedules in its owned partitions, reducing contention to partition-scoped rows
-- Use `SELECT ... FOR UPDATE SKIP LOCKED` to avoid blocking on rows already being processed by another transaction
-- Batch updates: collect all `next_fire_time` updates and issue a single `UPDATE ... FROM (VALUES ...)` statement instead of per-row updates
-- Consider making `schedule_states` a partitioned table (by `tenant_id` hash) so index updates hit different physical pages
-
-**Phase:** Phase 1 schema design and Phase 2 materialization loop. Schema partitioning decisions are hard to change later.
+**Phase to address:**
+Observability phase. The label allowlist must be defined before any metric is registered. Enforce as a code review checklist item.
 
 ---
 
-### 2.2 Bloated Indexes from High-Churn Job State Transitions
+### Pitfall 6: Retention DELETE Jobs Block Active Job Polling Queries
 
-**What goes wrong:** The `jobs` table has indexes on `(partition_key, state)` and `(tenant_id, state, scheduled_time)`. Jobs transition through 4-7 states in their lifetime, and each transition updates the indexed `state` column. PostgreSQL's MVCC creates dead tuples on every update. Under sustained 1000 QPS, the dead tuple accumulation outpaces autovacuum, causing index bloat that degrades query performance exponentially.
+**What goes wrong:**
+The data retention feature adds periodic `DELETE FROM jobs WHERE state IN ('succeeded', 'dead_lettered') AND updated_at < NOW() - interval 'N days'`. This DELETE acquires row-level locks. Meanwhile, executors poll for jobs using `SELECT ... FROM jobs WHERE partition_key = $1 AND state = 'queued' ... FOR UPDATE SKIP LOCKED` (the existing pattern from recovery.go:170). On PostgreSQL, `FOR UPDATE SKIP LOCKED` skips rows locked by other transactions, but the DELETE's row locks on completed jobs can still cause contention on the shared index pages and trigger sequential scans as the planner's statistics become stale from the bulk mutation.
+
+More critically, a large DELETE (millions of rows) generates massive WAL traffic and dead tuples. Autovacuum kicks in aggressively, and the combination of DELETE + VACUUM can saturate I/O, degrading all queries including lease renewals. The lease renewal pool (which the existing `postgres.Pools.Lease` was specifically designed to isolate) can still be affected by shared I/O contention.
+
+**Why it happens:**
+The existing system has no retention -- jobs and runs accumulate forever. Adding retention as a simple `DELETE` cron job seems straightforward but ignores PostgreSQL's MVCC behavior: DELETEs mark tuples as dead but don't reclaim space, and the subsequent autovacuum competes for I/O with the hot path.
+
+**How to avoid:**
+- Use PostgreSQL table partitioning by time (daily or weekly) for the `jobs` and `runs` tables. Retention becomes `ALTER TABLE jobs DETACH PARTITION jobs_20260220` followed by `DROP TABLE jobs_20260220`. Detach is fast, drop is a metadata operation. No dead tuples, no vacuum, no I/O contention.
+- If partitioning is too invasive for the existing schema, use batched deletes with explicit limits: `DELETE FROM jobs WHERE ctid IN (SELECT ctid FROM jobs WHERE state IN (...) AND updated_at < $1 LIMIT 1000)`. Run every 30s with a 1000-row limit. This keeps transactions short and avoids I/O spikes.
+- Schedule retention jobs during low-traffic windows if the workload has predictable troughs.
+- Always run `ANALYZE` after batch deletes to keep the query planner's statistics fresh for the job polling queries.
 
 **Warning signs:**
-- `pg_stat_user_tables.n_dead_tup` grows continuously for the `jobs` table
-- Query plans for job polling switch from index scan to sequential scan as indexes bloat
-- `VACUUM` takes increasingly long; autovacuum cannot keep up
-- Disk usage grows much faster than expected
+- Job polling latency spikes periodically (correlates with retention job schedule)
+- `pg_stat_user_tables.n_dead_tup` for `jobs` table spikes after retention runs
+- Lease renewal failures during retention windows
+- `EXPLAIN ANALYZE` on job polling shows Seq Scan during retention
 
-**Prevention strategy:**
-- Tune autovacuum aggressively for the `jobs` table: `autovacuum_vacuum_scale_factor = 0.01`, `autovacuum_vacuum_cost_delay = 0`, `autovacuum_naptime = 10s`
-- Use partial indexes: `CREATE INDEX idx_jobs_queued ON jobs (partition_key, scheduled_time) WHERE state = 'queued'` -- this index only contains rows in the hot state, stays small, and is not affected by state transitions to other states
-- Implement table partitioning by time (daily or hourly) so old partitions can be dropped instead of vacuumed
-- Consider an append-only state log pattern: instead of updating `state` in-place, insert state transitions into a separate `job_state_log` table and query the latest state via a view
-
-**Phase:** Phase 1 schema design (partial indexes and partitioning must be decided early). Autovacuum tuning is Phase 2 load testing.
+**Phase to address:**
+Data Retention / Observability phase (last phase). But the table partitioning decision should be evaluated during the Time Wheel phase schema migration, because adding partitioning later requires a table rewrite.
 
 ---
 
-### 2.3 Connection Pool Exhaustion During Batch Materialization
+### Pitfall 7: Backpressure Override Oscillation Between Normal and Degraded Mode
 
-**What goes wrong:** The occurrence materialization loop opens a transaction per batch. If multiple partitions materialize simultaneously and each holds a DB connection for the duration of a batch insert (which may take 50-200ms under load), the connection pool is exhausted. Subsequent operations (lease renewals, job polling, health checks) block waiting for connections, causing cascading timeouts.
+**What goes wrong:**
+The existing system has tenant quotas (checked in dispatcher.go:170-190 via `CountRunningForTenant`). v1.1 adds backpressure that overrides misfire policies to `skip` or `next_only` under saturation. The system detects queue depth > high watermark, switches to skip mode, queue depth drops, system detects queue depth < high watermark, switches back to normal mode, queue spikes again. The system oscillates between modes at high frequency, making it impossible for operators to predict which schedules will be affected.
+
+**Why it happens:**
+The backpressure detection uses a single threshold without hysteresis. This is the classic thermostat problem: binary on/off control around a single setpoint causes rapid cycling.
+
+**How to avoid:**
+- Implement hysteresis with two thresholds: activate backpressure at `high_watermark` (e.g., 80% queue capacity), deactivate only when queue drops below `low_watermark` (e.g., 40%). The gap prevents oscillation.
+- Add a minimum hold time: once backpressure is activated, it stays active for at least 60 seconds regardless of queue depth.
+- Make backpressure per-tenant, not global. Only the saturated tenant has its policies overridden. The existing `CountRunningForTenant` in the dispatcher provides the per-tenant signal.
+- Log every backpressure state transition with reason, affected tenant, and timestamp for post-incident analysis.
 
 **Warning signs:**
-- Lease renewals fail with "connection pool timeout" errors
-- Health check endpoints become unresponsive during materialization bursts
-- `pgbouncer` or connection pool metrics show 100% utilization spikes
+- Backpressure state toggles more than once per minute
+- Metrics show sawtooth patterns in queue depth
+- Operators cannot explain why some schedules were skipped and others were not
 
-**Prevention strategy:**
-- Reserve a separate connection pool (or pool partition) for lease renewals and health checks -- these are latency-critical and must never be blocked by bulk operations
-- Limit concurrent materialization transactions with a semaphore: `maxConcurrentMaterializations = poolSize / 2`
-- Use short-lived transactions: batch inserts into groups of 100-500 rows with explicit commits between batches, releasing the connection back to the pool between batches
-- Set statement timeouts on materialization queries to prevent long-running transactions from holding connections indefinitely
-
-**Phase:** Phase 1 connection pool architecture. The pool partitioning decision must be made at initialization.
+**Phase to address:**
+Backpressure / WebSocket Transport phase. The hysteresis design must be specified before implementation.
 
 ---
 
-### 2.4 Sequential Scan Trap on Job Polling Queries
+## Technical Debt Patterns
 
-**What goes wrong:** Executors poll for jobs using `SELECT ... FROM jobs WHERE partition_key = $1 AND state = 'queued' ORDER BY priority, scheduled_time LIMIT $2 FOR UPDATE SKIP LOCKED`. As the `jobs` table grows to millions of rows, PostgreSQL's query planner may decide a sequential scan is cheaper than an index scan (especially if statistics are stale or the `state` distribution is skewed). A single sequential scan at 1M+ rows takes seconds, destroying polling latency.
+Shortcuts that seem reasonable but create long-term problems when adding v1.1 features to the existing v1.0 codebase.
 
-**Warning signs:**
-- Job dispatch latency spikes from <10ms to >1s
-- `EXPLAIN ANALYZE` shows Seq Scan on `jobs` for polling queries
-- Problem appears after table reaches a certain size threshold
+| Shortcut | Immediate Benefit | Long-term Cost | When Acceptable |
+|----------|-------------------|----------------|-----------------|
+| Reusing `time.Now().UTC()` instead of DB time for wheel scheduling decisions | Simpler code, no extra DB round-trip | Clock skew between nodes causes misfire disagreements (different nodes disagree on "now") | Never for scheduling decisions; acceptable for log timestamps |
+| Adding WebSocket as an optional dependency without fallback path | Faster initial implementation | If WebSocket fails, executors stop receiving hints and only recover when recovery scanner runs (30s+ delay) | Only in development; production must have pull-based fallback from day one |
+| Putting all metrics in a single Prometheus registry | No need to think about metric organization | Cannot selectively disable expensive metrics during incidents; cardinality explosion takes down all metrics | Never -- use separate registries or at minimum a label allowlist |
+| Skipping table partitioning for jobs/runs | No schema migration required | Retention DELETEs become the dominant I/O operation at scale; impossible to add partitioning without table rewrite | Acceptable if total data volume stays under 10M rows; plan migration at 5M |
+| Adding dependency state to the existing `jobs` table instead of a separate `dependency_states` table | Fewer joins, simpler queries | Job table becomes wider, every job query pays the cost even for jobs without dependencies; harder to batch-update dependency states | Never -- the existing schema already separates concerns correctly |
+| Storing control plane command history in-memory only | No DB schema change needed | Lost on restart; cannot audit which commands were applied; command replay after crash is impossible | Only for development/debugging |
 
-**Prevention strategy:**
-- Use partial indexes (as in 2.2): `CREATE INDEX idx_jobs_poll ON jobs (partition_key, priority, scheduled_time) WHERE state = 'queued'` -- the planner will always prefer this small, targeted index
-- Run `ANALYZE` after bulk inserts to keep statistics fresh
-- Set `random_page_cost = 1.1` (for SSD storage) to make the planner favor index scans
-- Consider using `SET LOCAL enable_seqscan = off` in the polling query's transaction as a last resort (but fix the root cause instead)
+## Integration Gotchas
 
-**Phase:** Phase 1 schema design (partial indexes) and Phase 2 load testing (planner tuning).
+Specific to adding v1.1 features to the existing v1.0 codebase.
 
----
+| Integration Point | Common Mistake | Correct Approach |
+|-------------------|----------------|------------------|
+| Time wheel + existing Materializer | Running wheel as a completely separate goroutine that duplicates the materializer's job creation path, leading to double-dispatch | The wheel replaces the polling scan inside `Materializer.processPartition()` -- it is an optimization of the existing path, not a parallel path. The materializer remains the single owner of job creation. |
+| WebSocket dispatch + existing `Dispatcher.Dispatch()` | Calling `Dispatch()` from both the materializer (existing) and the WebSocket hint receiver, leading to double-execution | Push-hints trigger executor pull, not direct dispatch. The executor receives a hint, then calls `ClaimQueuedJobs()` (existing DB-authoritative pattern from recovery.go:170). The `Dispatch()` method is called only after a successful DB claim. |
+| DAG resolver + existing job state machine | Adding a new `pending_dependency` state to `JobTransitions` (domain/job.go:24-29) without updating all code paths that check for `queued` state | The `pending_dependency` state must be added to `JobTransitions`, and every query that uses `WHERE state = 'queued'` must be audited. The existing `ClaimQueuedJobs`, `FindStaleRunningJobs`, and the materializer's job polling must all be updated to either include or exclude the new state as appropriate. |
+| Structured logging + existing `slog.Logger` usage | Adding new fields inconsistently -- some log lines have `tenant_id`, others don't, making correlation impossible | Create a `ContextLogger` that extracts correlation fields from `context.Context` automatically. Wrap the existing `slog.Logger` so all existing log sites gain correlation fields without modification. The existing dispatcher.go and materializer.go already pass `ctx` everywhere. |
+| Retention + existing partial indexes | Running retention DELETEs that invalidate the existing partial indexes (e.g., `WHERE state = 'queued'`) by causing planner statistics to become stale | Run `ANALYZE jobs` after each retention batch. Better: use table partitioning so retention is a partition drop, which does not affect partial index statistics on active partitions. |
+| Backpressure + existing misfire policy | Applying backpressure override at the materializer level, changing the misfire decision for occurrences that have already been committed to DB as `fired` | Backpressure must be applied BEFORE the misfire decision in `processSchedule()` (materializer.go:181-307). If backpressure is active for a tenant, override the misfire policy to `skip` or `next_only` before calling `ApplyMisfirePolicy()`. Never change an already-committed occurrence state. |
+| Control plane + existing lease manager | Sending a "drain" command to an executor but not coordinating with the partition `Manager` (partition/manager.go), so the manager continues dispatching to the draining executor | Control plane commands must flow through the partition Manager. A "drain" command causes the Manager to mark the executor as draining, stop sending hints to it, and wait for its in-flight jobs to complete before reassigning its work. |
 
-## 3. Lease and Partition Management Edge Cases
+## Performance Traps
 
-### 3.1 Fencing Token Not Checked on Every Write
+Patterns that work at small scale but fail as the system grows with v1.1 features.
 
-**What goes wrong:** The system correctly assigns fencing tokens (generation numbers) to lease holders, but application code only checks the token on lease acquisition, not on every subsequent DB write. A stale lease holder (whose lease expired but whose goroutine is still running due to GC pause or network delay) continues writing with an outdated fencing token, corrupting state.
+| Trap | Symptoms | Prevention | When It Breaks |
+|------|----------|------------|----------------|
+| Unbounded memory wheel size | Memory usage grows linearly with promotion window x schedule count | Cap wheel entries per partition (e.g., 10K); spill overflow back to DB; monitor `wheel_entries_total` gauge | >50K schedules per partition with 5-minute promotion window |
+| Per-job dependency resolution query (N+1) | Hub job with 500 dependents takes seconds to resolve | Batch resolution: `UPDATE dependency_states SET status = 'ready' WHERE from_ref_id = $1` in a single query | Fan-out >50 dependents per job |
+| WebSocket connection per executor per partition | Connection count = executors x partitions; each connection has read/write goroutines | One WebSocket connection per executor, multiplexed across partitions via message routing | >100 executors x >64 partitions = 6400 connections |
+| Prometheus histogram with default buckets for sub-second latency | Most observations fall in the same bucket, making p50/p99 useless | Custom bucket boundaries: `[]float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10}` for dispatch latency | Immediately (default buckets start at .005 which is too coarse) |
+| Retention DELETE without LIMIT on high-churn tables | Single DELETE locks millions of rows, WAL bloat, autovacuum cannot keep up | Batched deletes with `LIMIT 1000` and 30s intervals; or partition-drop strategy | >1M completed jobs per day |
+| Structured logging with `slog.Any()` for job payload | Payload serialization on every log line, even at INFO level, causes GC pressure | Log payload only at DEBUG level; use `slog.LogValuer` interface for lazy evaluation | >100 jobs/second with payloads >1KB |
 
-**Warning signs:**
-- Duplicate job materializations after lease handover events
-- Occurrence state transitions that violate expected ordering (e.g., `materialized` then `due` again)
-- Stale worker logs show successful writes after lease expiry timestamp
+## Security Mistakes
 
-**Prevention strategy:**
-- Include `lease_id` and `fencing_token` as WHERE clause conditions on every write: `UPDATE jobs SET state = 'leased' WHERE job_id = $1 AND partition_lease_id = $2 AND fencing_token = $3`
-- If the UPDATE affects 0 rows, the caller must immediately stop processing that partition and yield
-- Wrap this pattern in a repository/DAO layer so it cannot be bypassed
-- Add a database trigger or check constraint that rejects writes with stale fencing tokens (defense in depth)
+Domain-specific security issues when adding v1.1 features.
 
-**Phase:** Phase 1 core lease module. This pattern must be baked into the data access layer from day one.
+| Mistake | Risk | Prevention |
+|---------|------|------------|
+| WebSocket connection without tenant authentication | Any client can connect and receive push-hints for all tenants, leaking schedule timing information | Require tenant authentication in WebSocket handshake; validate `executor_id` + `tenant_id` in the upgrade request; reject connections without valid credentials |
+| Control plane commands without authorization | Any authenticated executor could send "drain" or "rebalance" commands affecting other tenants | Control plane commands require operator-level authorization, not executor-level; separate the command channel from the hint channel |
+| Dependency resolution across tenant boundaries | Tenant A creates a dependency on Tenant B's schedule, leaking execution timing or blocking Tenant B | Enforce `tenant_id` matching on all dependency operations; the existing `service/dag.go` checks must be extended to runtime resolution |
+| History API without tenant scoping | Job history query returns results from all tenants if `tenant_id` filter is missing | Use the existing `TenantRequired` middleware (middleware/tenant.go) on all history API endpoints; add `AND tenant_id = $1` to every history query |
+| Metric endpoint leaking tenant-specific data | `/metrics` endpoint exposes per-tenant queue depths and error rates to any scraper | Either remove `tenant_id` from metrics (use only in logs), or protect the `/metrics` endpoint with authentication |
 
----
+## "Looks Done But Isn't" Checklist
 
-### 3.2 Lease Renewal Goroutine Outlives Partition Ownership
+Things that appear complete but are missing critical pieces for v1.1 features.
 
-**What goes wrong:** In Go, a goroutine that renews leases runs on a ticker. When a partition is revoked (e.g., during rebalance), the renewal goroutine is not properly canceled. It continues renewing the lease, re-acquiring ownership after the new owner has started, causing split-brain.
+- [ ] **Time Wheel:** Often missing reconciliation after rebalance -- verify that when a partition moves to a new node, the new node's wheel is rebuilt from DB and all in-flight jobs from the old node are accounted for (not just new ones)
+- [ ] **WebSocket Transport:** Often missing half-open connection detection -- verify that ping/pong is implemented at the application level (not just TCP keepalives) with explicit timeout and eviction
+- [ ] **DAG Resolution:** Often missing threshold mode with partial failures -- verify that `threshold(3)` with 3 failures out of 5 upstream jobs correctly marks the dependency as `failed` (impossible to meet), not just `pending`
+- [ ] **Observability:** Often missing the `due_lag` metric -- verify it measures `time.Now() - job.ScheduledTime` at dispatch time, not at creation time (which would include materialization delay but not scheduling delay)
+- [ ] **Backpressure:** Often missing per-tenant isolation -- verify that one saturated tenant's backpressure does not affect other tenants' misfire policies
+- [ ] **Control Commands:** Often missing command idempotency -- verify that replaying the same `command_id` twice has the same effect as executing it once (state machine, not imperative action)
+- [ ] **Retention:** Often missing `ANALYZE` after batch deletes -- verify that job polling query plans are still using partial indexes after a retention run
+- [ ] **History API:** Often missing pagination -- verify that `GET /v1/jobs?tenant_id=X` with 1M matching rows returns paginated results, not a 500MB JSON response
+- [ ] **Structured Logging:** Often missing consistency -- verify that every log line in the dispatch and materialization hot paths includes `tenant_id`, `schedule_id`, `job_id`, and `partition_id` (check with `grep -L 'tenant_id' internal/dispatch/*.go`)
 
-**Warning signs:**
-- Two workers simultaneously believe they own the same partition
-- Lease table shows rapidly alternating `holder_id` values
-- Duplicate task executions with different `run_id` values for the same occurrence
+## Recovery Strategies
 
-**Prevention strategy:**
-- Use `context.Context` with cancellation for every lease-bound goroutine. When a partition is released, cancel the context, which stops the renewal goroutine
-- Implement a strict ownership state machine per partition: `ACQUIRING -> OWNED -> DRAINING -> RELEASED`. The renewal goroutine only runs in `OWNED` state
-- Add lease acquisition logic that checks `holder_id == self` before renewing -- if someone else holds it, stop immediately
-- Log and alert on "renewal of non-owned lease" as a critical error
+When pitfalls occur despite prevention, how to recover.
 
-**Phase:** Phase 1 partition lifecycle module.
+| Pitfall | Recovery Cost | Recovery Steps |
+|---------|---------------|----------------|
+| Wheel promotion race (jobs fire late) | LOW | Stop the wheel, fall back to DB polling (existing materializer path), fix the race, re-enable wheel. No data loss because DB is source of truth. |
+| WebSocket write goroutine blocked | LOW | Close the blocked connection (write deadline timeout handles this). Executor reconnects and pulls from DB. Hints are best-effort; no data loss. |
+| DAG cycle at runtime | MEDIUM | Identify stuck jobs via `SELECT * FROM jobs WHERE state = 'pending_dependency' AND created_at < NOW() - interval '1 hour'`. Manually fail them or add the dependency timeout that should have been there. Run cycle detection sweep to find and break the cycle. |
+| Metric cardinality explosion | MEDIUM | Drop the offending metric series: `curl -X POST prometheus:9090/api/v1/admin/tsdb/delete_series -d 'match[]={__name__="offending_metric"}'`. Fix the label, redeploy. Prometheus will compact on next cycle. |
+| Retention DELETE blocks polling | LOW | Kill the retention query (`pg_terminate_backend`), switch to batched deletes, and schedule during low traffic. If using partitioning, recovery is immediate (detach the partition). |
+| Backpressure oscillation | LOW | Set the minimum hold time to a large value (5 minutes) immediately. This stops the oscillation. Then tune the high/low watermarks based on observed queue behavior. |
+| Control command applied out of order | MEDIUM | Commands must be idempotent and versioned. If out-of-order application caused incorrect state, replay the command log in order (requires command history to be persisted, not in-memory). |
 
----
+## Pitfall-to-Phase Mapping
 
-### 3.3 Thundering Herd on Lease Expiry
+How v1.1 roadmap phases should address these pitfalls.
 
-**What goes wrong:** When a scheduler node dies, all its partition leases expire simultaneously. Every surviving node detects the expired leases at roughly the same time and races to acquire them. This creates a burst of competing `UPDATE ... SET holder_id = $me WHERE expires_at < now()` queries that overwhelm the DB.
+| Pitfall | Prevention Phase | Verification |
+|---------|------------------|--------------|
+| Time wheel promotion race | Time Wheel (Phase 6) | Unit test: promote tasks at tick boundary, verify none are skipped; load test: 1000 QPS with 1s tick, verify p99 lateness <2s |
+| Wheel ignores schedule state changes | Time Wheel (Phase 6) | Integration test: create schedule, promote to wheel, pause schedule, verify job is NOT dispatched from wheel |
+| WebSocket goroutine blocks on slow executor | WebSocket Transport (Phase 7) | Integration test: connect executor that never reads, send 200 hints, verify control command still delivered within 5s |
+| DAG cycle via concurrent updates | DAG Resolution (Phase 8) | Concurrency test: 10 goroutines adding random edges, verify no cycles exist in final graph; safety net: dependency timeout test |
+| Metric cardinality explosion | Observability (Phase 9) | Code review gate: no metric may use `schedule_id`, `job_id`, `run_id`, or `occurrence_id` as a label; automated test that registers all metrics and asserts label names are in allowlist |
+| Retention DELETE blocks polling | Data Retention (Phase 9) | Load test: run retention during peak dispatch, verify job polling p99 latency does not degrade >2x |
+| Backpressure oscillation | WebSocket Transport / Backpressure (Phase 7) | Chaos test: inject sustained 120% load for 5 minutes, verify backpressure activates once and stays active until load drops below low watermark |
+| Control command ordering | Control Plane (Phase 7) | Test: send pause then resume in rapid succession, verify final state is resumed; send same command_id twice, verify idempotent |
+| RecoveryScanner omits RetryConfig (existing tech debt) | Time Wheel (Phase 6) or WebSocket (Phase 7) | Fix during v1.1: denormalize `retry_config` onto jobs table (consistent with existing `handler_ref` pattern from Phase 5.1) |
 
-**Warning signs:**
-- Massive spike in DB write latency after a node failure
-- Some partitions are acquired by multiple nodes briefly (race condition)
-- Recovery from node failure takes much longer than the lease TTL would suggest
+## v1.0 Integration Points Requiring Special Attention
 
-**Prevention strategy:**
-- Stagger lease acquisition attempts with jitter: `delay = random(0, lease_ttl / 2)` before attempting to acquire an expired lease
-- Use `SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1` to acquire one expired lease at a time, preventing multiple workers from competing on the same row
-- Implement a lease coordinator or use a consistent hashing ring to pre-assign "backup owners" for each partition, reducing competition
-- Rate-limit lease acquisitions per node to prevent a single node from grabbing all expired leases
+These existing v1.0 code locations will be directly modified or extended by v1.1 features. Each is a potential integration regression.
 
-**Phase:** Phase 2 cluster management. Can be implemented after basic lease acquisition works, but must be in place before production.
+| File | What Changes | Risk |
+|------|-------------|------|
+| `internal/scheduler/materializer.go` | Time wheel replaces DB polling scan inside `processPartition()`; dispatch path changes from direct `Dispatch()` to wheel insertion | HIGH -- this is the core scheduling path; any regression means jobs are missed or duplicated |
+| `internal/dispatch/dispatcher.go` | WebSocket hint delivery added alongside existing in-process dispatch; DAG dependency check added before execution | HIGH -- the `Dispatch()` method is called from multiple paths (materializer, recovery scanner, dead-letter replay) |
+| `internal/dispatch/recovery.go` | Must coordinate with wheel (rebuild after rebalance) and WebSocket (reconnect after node failure) | MEDIUM -- recovery is already complex; adding wheel/WS awareness increases surface area |
+| `internal/partition/manager.go` | Wheel rebuild on partition acquisition; WebSocket connection routing per partition; control plane command handling | HIGH -- partition manager is the orchestration point for all partition-scoped state |
+| `internal/domain/job.go` | New `pending_dependency` state added to `JobTransitions` | MEDIUM -- every code path that checks job state must be audited |
+| `internal/repository/job.go` | New queries for dependency-gated dispatch; history API queries; retention DELETE/partition management | MEDIUM -- new query patterns must not interfere with existing partial indexes |
 
----
+## Sources
 
-### 3.4 Partition Count Chosen at Deploy Time, Impossible to Change
-
-**What goes wrong:** The partition count is hardcoded or configured at cluster initialization. As load grows, the fixed partition count becomes a bottleneck (too few partitions = hot spots; too many = excessive overhead). Changing the partition count requires rehashing all schedules, which is operationally catastrophic.
-
-**Warning signs:**
-- Uneven load distribution across scheduler nodes (some partitions are 10x hotter than others)
-- Cannot add nodes beyond the partition count
-- Planning discussions mention "we need to re-partition" -- this is a multi-day migration
-
-**Prevention strategy:**
-- Use virtual partitions (consistent hashing with virtual nodes): map 1024+ virtual partitions to physical nodes. Adding a node only moves a fraction of virtual partitions
-- Store the partition assignment in the `schedule_states` or `occurrences` table so it can be re-computed without data migration
-- Design the partition key function to be pluggable from the start: `partitionOf(tenant_id, schedule_id) -> partition_id` should be a configurable strategy, not a hardcoded hash
-- Implement partition split/merge operations for when rebalancing is needed
-
-**Phase:** Phase 1 architecture decision. The partitioning scheme is foundational and extremely costly to change.
-
----
-
-## 4. WebSocket Connection Lifecycle Bugs
-
-### 4.1 Reconnect Storm After Scheduler Restart
-
-**What goes wrong:** The scheduler restarts and all connected executors detect the broken connection simultaneously. Every executor immediately reconnects, creating a thundering herd that overwhelms the new scheduler process before it has finished initialization (loading partition state, rebuilding wheels).
-
-**Warning signs:**
-- Scheduler OOMs or becomes unresponsive within seconds of restart
-- Connection accept queue fills up; executors get "connection refused"
-- First 30 seconds after restart show zero job dispatches despite pending work
-
-**Prevention strategy:**
-- Implement exponential backoff with jitter on executor reconnect: `delay = min(base * 2^attempt + random(0, jitter), max_delay)`
-- Add a "not ready" state to the scheduler's WebSocket handler: accept connections but send a `NOT_READY` frame; executors wait and retry after a delay
-- Implement a connection rate limiter on the scheduler: accept at most N new connections per second
-- Executors should fall back to pull-based polling during reconnection, so job dispatch continues even without the push channel
-
-**Phase:** Phase 2 executor transport. The pull-based fallback should be the Phase 1 implementation; WebSocket push is an optimization.
-
----
-
-### 4.2 Half-Open Connections Leaking Executor Slots
-
-**What goes wrong:** A network partition or load balancer timeout silently kills the TCP connection between scheduler and executor, but neither side detects it. The scheduler still counts the executor as connected and sends hints to it (which are silently dropped). The executor believes it is connected and waits for hints (which never arrive). Both sides are stuck.
-
-**Warning signs:**
-- Executor metrics show "connected" but zero hints received for extended periods
-- Scheduler shows N connected executors but only N-K are actually receiving hints
-- Job dispatch latency increases because executors are not being prompted to poll
-
-**Prevention strategy:**
-- Implement WebSocket ping/pong at the application level (not just TCP keepalives): scheduler sends ping every 15-30 seconds; if no pong within 5 seconds, close and clean up
-- Set `TCP_KEEPALIVE` with aggressive intervals (10s idle, 3 probes, 5s interval) as a belt-and-suspenders measure
-- Implement an executor heartbeat: executor sends a `HEARTBEAT` message every N seconds; scheduler evicts executors that miss K consecutive heartbeats
-- Track "last message received" timestamp per connection; alert when any connection exceeds a staleness threshold
-
-**Phase:** Phase 2 WebSocket transport. This is the most common WebSocket bug in production systems and must be addressed before launch.
+- Codebase analysis: `internal/dispatch/dispatcher.go`, `internal/scheduler/materializer.go`, `internal/partition/manager.go`, `internal/dispatch/recovery.go`, `internal/domain/job.go`
+- v1.0 milestone audit: `.planning/milestones/v1.0-MILESTONE-AUDIT.md`
+- Existing concerns: `.planning/codebase/CONCERNS.md`
+- [Gorilla WebSocket concurrent write issues](https://github.com/gorilla/websocket/issues/913)
+- [Gorilla WebSocket package documentation](https://pkg.go.dev/github.com/gorilla/websocket)
+- [nhooyr WebSocket package](https://pkg.go.dev/nhooyr.io/websocket)
+- [Prometheus cardinality management](https://last9.io/blog/how-to-manage-high-cardinality-metrics-in-prometheus/)
+- [Prometheus labels best practices (CNCF)](https://www.cncf.io/blog/2025/07/22/prometheus-labels-understanding-and-best-practices/)
+- [PostgreSQL partition drop vs DELETE](https://www.simplethread.com/beyond-delete/)
+- [PostgreSQL time-based retention strategies](https://blog.sequinstream.com/time-based-retention-strategies-in-postgres/)
+- [PostgreSQL MVCC and dead tuples](https://skylinecodes.substack.com/p/postgresql-dead-tuples-mvcc-autovacuum)
+- [Backpressure in distributed systems](https://dev.to/devcorner/effective-backpressure-handling-in-distributed-systems-techniques-implementations-and-workflows-16lm)
+- [Idempotency and ordering in event-driven systems (CockroachDB)](https://www.cockroachlabs.com/blog/idempotency-and-ordering-in-event-driven-systems/)
+- [Go slog structured logging guide](https://go.dev/blog/slog)
+- [Apache Airflow DAG scheduler deadlock issue](https://github.com/apache/airflow/issues/25765)
+- [Resilience patterns in distributed systems](https://technori.com/2026/02/24230-the-complete-guide-to-resilience-patterns-in-distributed-systems/gabriel/)
 
 ---
-
-### 4.3 Message Ordering and Backpressure on Push Channel
-
-**What goes wrong:** The scheduler pushes hints faster than the executor can consume them. The WebSocket write buffer fills up, and the scheduler's write goroutine blocks. Since Go's `websocket.WriteMessage` is blocking, this stalls the goroutine that is also responsible for other tasks (like processing acks or handling control commands on the same connection).
-
-**Warning signs:**
-- Scheduler goroutine count grows unboundedly
-- Some executors stop receiving control commands (pause, drain) because the write goroutine is blocked on hints
-- Memory usage on scheduler grows linearly with stalled connections
-
-**Prevention strategy:**
-- Use a per-connection outbound channel with a bounded buffer: `hintChan := make(chan Hint, 100)`. If the channel is full, drop the hint (hints are best-effort by design)
-- Separate the write path for hints vs. control commands: control commands use a priority channel that is never dropped
-- Set write deadlines on WebSocket writes: `conn.SetWriteDeadline(time.Now().Add(5 * time.Second))`. If the deadline fires, close the connection and force reconnect
-- Monitor per-connection queue depth as a metric; alert when any connection's queue is consistently full
-
-**Phase:** Phase 2 WebSocket transport implementation.
-
----
-
-### 4.4 Executor Identity and Reconnect State Confusion
-
-**What goes wrong:** An executor disconnects and reconnects, but the scheduler treats it as a new connection. The old connection's state (assigned partitions, in-flight job tracking, backpressure signals) is orphaned. The executor now has two identities on the scheduler side, leading to duplicate hints and incorrect capacity tracking.
-
-**Warning signs:**
-- Scheduler's connected executor count grows over time without new executor deployments
-- Memory leak proportional to reconnect frequency
-- Executor receives duplicate hints for the same job
-
-**Prevention strategy:**
-- Assign each executor a stable `executor_id` (e.g., hostname + PID or a persistent UUID from local storage). Include it in the WebSocket handshake
-- On reconnect, the scheduler looks up existing state by `executor_id`, cleans up the old connection, and transfers state to the new connection
-- Implement a "connection replaced" notification so the old connection's resources are explicitly freed
-- Set a maximum connection age and force periodic reconnects to prevent stale state accumulation
-
-**Phase:** Phase 2 WebSocket transport. Executor identity must be part of the connection protocol from the first implementation.
-
----
-
-## 5. Clock Skew Issues
-
-### 5.1 Scheduler Nodes Disagree on "Now" During Tick
-
-**What goes wrong:** Two scheduler nodes have clocks that differ by 2-3 seconds. Node A's tick fires and materializes occurrences for time T. Node B's tick fires 2 seconds later (by its clock, which thinks it is also time T) and tries to materialize the same occurrences. Dedupe prevents duplicates, but Node B now believes it is "behind" and triggers misfire logic unnecessarily, potentially skipping or double-firing schedules.
-
-**Warning signs:**
-- Misfire policy triggers on schedules that are not actually overdue
-- Occurrence materialization logs show conflicting timestamps from different nodes
-- `skip` misfire policy causes missed tasks when clocks are only slightly skewed
-
-**Prevention strategy:**
-- Use DB server time (`NOW()` or `clock_timestamp()`) as the authoritative clock for all scheduling decisions, not the application's `time.Now()`
-- Add a `grace_window` to misfire detection that exceeds the maximum expected clock skew (e.g., if NTP guarantees <1s skew, use 2s grace)
-- Log the delta between application time and DB time on every tick; alert if it exceeds a threshold
-- Enforce NTP synchronization on all nodes with monitoring (e.g., `chrony` tracking alerts)
-
-**Phase:** Phase 1 core time handling. The decision to use DB time vs. application time is architectural and must be consistent everywhere.
-
----
-
-### 5.2 DST Transitions Causing Double-Fire or Missed Fire
-
-**What goes wrong:** A cron schedule `0 2 * * *` (daily at 2:00 AM) in timezone `America/New_York` hits a DST transition. In spring (clocks jump forward), 2:00 AM does not exist -- the schedule is skipped. In fall (clocks jump back), 2:00 AM occurs twice -- the schedule fires twice.
-
-**Warning signs:**
-- Users report missed or double executions on DST transition days
-- Tests only use UTC and never exercise timezone logic
-- Cron library silently handles DST by picking "nearest" time without configuration
-
-**Prevention strategy:**
-- Store all internal timestamps in UTC; convert to local timezone only for cron expression evaluation
-- Define explicit DST policies per schedule: `skip_nonexistent` (spring: skip), `fire_first` (fall: fire only the first occurrence), `fire_both` (fall: fire both), `fire_next` (spring: fire at next valid time)
-- Use a cron library that explicitly handles DST (e.g., `github.com/robfig/cron/v3` with timezone support) and test it against known DST edge cases
-- Add integration tests that simulate DST transitions by setting `TZ` and advancing mock clocks through the transition boundary
-
-**Phase:** Phase 1 schedule computation module. DST handling is a correctness requirement, not an optimization.
-
----
-
-### 5.3 Lease TTL Miscalculated Under Clock Skew
-
-**What goes wrong:** Worker A acquires a lease with `expires_at = A.now() + 30s`. Worker B checks if the lease is expired using `B.now() > expires_at`. If B's clock is 5 seconds ahead of A's, B sees the lease as expired 5 seconds early and steals it while A is still actively using it.
-
-**Warning signs:**
-- Lease theft events that occur before the expected TTL
-- Split-brain incidents that correlate with NTP drift or cloud VM clock adjustments
-- Lease churn rate is higher than expected given the configured TTL
-
-**Prevention strategy:**
-- Use DB-side time for lease expiry checks: `UPDATE leases SET holder_id = $me WHERE partition_id = $p AND expires_at < NOW()` -- this uses the DB server's clock, which is the same for all callers
-- Alternatively, use monotonic clock durations instead of wall clock timestamps for TTL calculations within the same node
-- Add a "safety margin" to lease TTLs: the effective TTL is `configured_ttl - max_expected_skew`
-- Never compare timestamps from different hosts directly
-
-**Phase:** Phase 1 lease module. Using DB-side time for lease operations is a foundational decision.
-
----
-
-## 6. Misfire Handling Mistakes
-
-### 6.1 catch_up Policy Without a Cap Causing Queue Explosion
-
-**What goes wrong:** A schedule is paused for 24 hours. When resumed, the `catch_up` misfire policy materializes all missed occurrences. For a per-minute schedule, that is 1,440 occurrences created in a single batch, each generating a job. This overwhelms the job queue, exhausts the connection pool, and starves other tenants.
-
-**Warning signs:**
-- Job queue depth spikes from hundreds to tens of thousands after a schedule resume
-- Other tenants' job dispatch latency increases dramatically
-- DB connection pool is saturated; lease renewals fail
-
-**Prevention strategy:**
-- Always enforce `max_catchup` (e.g., 10-100) as an upper bound on catch-up materializations, even if the user does not configure one
-- Implement staggered catch-up: materialize catch-up occurrences in batches (e.g., 10 per tick cycle) rather than all at once
-- Apply tenant quotas to catch-up materializations: a single schedule's catch-up cannot exceed the tenant's per-second rate limit
-- Log a warning when catch-up exceeds a threshold; expose `catch_up_count` as a metric for alerting
-
-**Phase:** Phase 1 misfire policy implementation. The cap must be enforced from the first implementation.
-
----
-
-### 6.2 Grace Window Applied Inconsistently Across Policies
-
-**What goes wrong:** The `grace_window` determines how late an occurrence can be before misfire logic kicks in. But different code paths apply it differently: the materialization loop checks `scheduled_time + grace_window < now()`, while the dispatch path checks `scheduled_time < now() - grace_window`. These are equivalent, but subtle variations in comparison operators (`<` vs `<=`) or timestamp precision (second vs. millisecond) cause some occurrences to be treated as "on time" in one path and "misfired" in another.
-
-**Warning signs:**
-- Occurrences at exactly the grace window boundary behave inconsistently
-- Different log entries for the same occurrence show conflicting misfire decisions
-- Misfire rate metrics do not match manual audit of occurrence timestamps
-
-**Prevention strategy:**
-- Centralize the misfire decision into a single pure function: `func isMisfired(scheduledTime, now time.Time, graceWindow time.Duration) bool` used by all code paths
-- Use consistent comparison: `now.Sub(scheduledTime) > graceWindow` (strictly greater than) everywhere
-- Truncate all timestamps to 1-second resolution at creation time to prevent precision mismatches
-- Write property-based tests that verify: for any `(scheduledTime, now, graceWindow)` triple, the misfire decision is the same regardless of which code path evaluates it
-
-**Phase:** Phase 1 misfire module. Must be a shared utility, not duplicated logic.
-
----
-
-### 6.3 Misfire Policy Evaluated Before Dependencies Are Resolved
-
-**What goes wrong:** A job has both a misfire policy and upstream dependencies. The occurrence materializes and the misfire policy sees it as overdue (because the dependency has not resolved yet). It applies `skip`, discarding the occurrence. Later, the dependency resolves successfully -- but the occurrence is already gone.
-
-**Warning signs:**
-- Dependent jobs that take longer than the grace window are consistently skipped
-- Users report that adding dependencies to schedules causes missed executions
-- The problem does not occur for schedules without dependencies
-
-**Prevention strategy:**
-- Separate misfire evaluation from dependency resolution: misfire policy applies only to the occurrence-to-job materialization step, not to the job dispatch step
-- Once a job is materialized, it enters the dependency wait state. Dependency wait time does not count toward misfire lateness
-- Alternatively, extend the grace window for jobs with dependencies by the dependency timeout value
-- Document clearly in the API: misfire policy governs "when was the occurrence supposed to fire," not "when does the job actually execute"
-
-**Phase:** Phase 1 misfire and dependency interaction design. This architectural boundary must be defined before implementation.
-
----
-
-### 6.4 Backpressure Override Oscillation
-
-**What goes wrong:** Under load, the system switches misfire policy to `skip` to shed load. This reduces queue depth. The system detects reduced load and switches back to the original policy. Load spikes again. The system oscillates between policies, causing unpredictable behavior and making it impossible for operators to reason about which occurrences were skipped and why.
-
-**Warning signs:**
-- Misfire policy override toggles rapidly (multiple times per minute)
-- Operators cannot predict which schedules will be affected by backpressure
-- Metrics show sawtooth patterns in queue depth and misfire rate
-
-**Prevention strategy:**
-- Implement hysteresis: switch to backpressure mode when queue depth exceeds `high_watermark`, but only switch back when it drops below `low_watermark` (e.g., high=80%, low=40%)
-- Add a minimum hold time: once backpressure override is activated, it stays active for at least N seconds (e.g., 60s) regardless of queue depth
-- Make backpressure overrides per-tenant, not global: only affected tenants have their policies overridden
-- Log every override transition with reason, affected tenants, and duration for post-incident analysis
-
-**Phase:** Phase 2 backpressure handling. Basic misfire policies come first; backpressure override is a production hardening feature.
-
----
-
-## 7. DAG Dependency Resolution Problems
-
-### 7.1 Cycle Detection Only at Creation, Not at Update
-
-**What goes wrong:** The system validates that a new dependency does not create a cycle. But a sequence of updates can create a cycle incrementally: add A->B, then B->C, then C->A. If cycle detection only checks the new edge against the current graph, and concurrent updates are processed in parallel, two concurrent adds can each pass validation independently but together create a cycle.
-
-**Warning signs:**
-- Dependency resolver enters an infinite loop or deadlock
-- Jobs in a cycle are permanently stuck in `pending` state
-- The cycle only appears under concurrent schedule modifications
-
-**Prevention strategy:**
-- Perform cycle detection within a serializable transaction that locks all involved dependency rows
-- Re-validate the entire subgraph (not just the new edge) on every dependency modification
-- Implement a periodic background cycle detection sweep as a safety net
-- Add a circuit breaker: if a job has been in `pending` dependency state for longer than `max_dependency_wait`, mark it as `failed` with a clear error
-
-**Phase:** Phase 1 dependency management. Cycle detection must be transactionally safe from the start.
-
----
-
-### 7.2 Fan-Out Resolution Storm on Hub Completion
-
-**What goes wrong:** A single "hub" job has 500 dependents. When the hub job completes, the dependency resolver must update 500 `dependency_state` rows, check if each dependent's conditions are met, and potentially release 500 jobs into the queue. This single completion event generates hundreds of DB queries and can take seconds, blocking the resolver for other completions.
-
-**Warning signs:**
-- Job completion latency spikes for jobs that are dependencies of many others
-- Dependency resolver's processing queue backs up after hub job completions
-- DB CPU spikes correlate with high fan-out job completions
-
-**Prevention strategy:**
-- Implement batch dependency resolution: `UPDATE dependency_states SET status = 'ready' WHERE from_ref_id = $hub_job_id` in a single query, then batch-check all affected dependents
-- Limit fan-out at the API level: enforce a maximum number of dependents per job (e.g., 100) with a clear error message
-- Process high fan-out completions asynchronously: enqueue a "resolve dependencies" task instead of resolving inline
-- Add an index on `(from_ref_id, status)` in `dependency_states` to make the fan-out query efficient
-
-**Phase:** Phase 1 dependency resolver (batch resolution). Fan-out limits can be Phase 2 but should be designed for.
-
----
-
-### 7.3 Threshold Mode with Partial Failures
-
-**What goes wrong:** A dependency has mode `threshold(3)` meaning "3 of 5 upstream jobs must succeed." Two of the five fail. The remaining three are still running. The threshold can still be met, so the dependent should wait. But the resolver sees 2 failures and does not properly account for the fact that 3 successes are still possible. It either (a) prematurely marks the dependency as `blocked` or (b) waits forever because it does not realize the threshold is now impossible (if 3 fail).
-
-**Warning signs:**
-- Threshold dependencies resolve incorrectly when some upstreams fail
-- Dependent jobs are stuck in `pending` even though enough upstreams have completed
-- Threshold dependencies that are mathematically impossible are never cleaned up
-
-**Prevention strategy:**
-- Track three counters per threshold dependency: `succeeded_count`, `failed_count`, `total_count`
-- Resolution logic: if `succeeded_count >= threshold`, mark as `ready`; if `total_count - failed_count < threshold`, mark as `failed` (impossible to meet); otherwise, wait
-- Implement this as a pure function with exhaustive unit tests covering all combinations of success/failure sequences
-- Run the check on every upstream completion, not just on success events
-
-**Phase:** Phase 1 dependency resolver. Threshold mode is the most complex dependency type and must be rigorously tested.
-
----
-
-### 7.4 Cross-Tenant Dependency Leaking Isolation
-
-**What goes wrong:** The dependency model allows `from_ref_id` and `to_ref_id` to reference any schedule or job. If tenant isolation is not enforced at the dependency creation layer, Tenant A could create a dependency on Tenant B's schedule, leaking execution timing information or blocking Tenant B's jobs.
-
-**Warning signs:**
-- Dependency creation succeeds with `from_ref_id` belonging to a different tenant than `to_ref_id`
-- Tenant A's job completion triggers dependency resolution for Tenant B
-- Performance issues in one tenant cascade to another via shared dependency chains
-
-**Prevention strategy:**
-- Enforce `tenant_id` matching on all dependency operations: both the source and target of a dependency must belong to the same tenant
-- Add a database constraint: `CHECK (from_tenant_id = to_tenant_id)` or validate in the application layer before insert
-- Dependency resolver queries must always include `AND tenant_id = $current_tenant` to prevent cross-tenant resolution
-- If cross-tenant dependencies are ever needed, make them an explicit, audited feature with separate authorization
-
-**Phase:** Phase 1 dependency and multi-tenancy modules. Tenant isolation is a security boundary.
-
----
-
-### 7.5 Stale Dependencies After Schedule Version Change
-
-**What goes wrong:** Schedule A v1 has a dependency on Schedule B. Schedule A is updated to v2 with a new cron expression. The existing dependency still references Schedule A's old occurrences/jobs. New occurrences from v2 do not inherit the dependency, or worse, old dependencies are applied to new occurrences that have different semantics.
-
-**Warning signs:**
-- After updating a schedule, its dependencies stop working
-- Old dependency states interfere with new occurrences from the updated schedule
-- `generation` field in occurrences does not align with dependency `from_ref_id`
-
-**Prevention strategy:**
-- When a schedule definition changes (new generation), explicitly re-evaluate all dependencies: are they still valid? Do they apply to the new generation?
-- Store dependencies at the schedule level (not the occurrence/job level) so they automatically apply to all future occurrences
-- If dependencies reference specific occurrences or jobs (not schedules), document that they are one-shot and do not survive version changes
-- Implement a dependency migration step during schedule updates: old pending dependencies are either carried forward or explicitly canceled
-
-**Phase:** Phase 1 schedule versioning and dependency interaction. This is an architectural decision about dependency semantics.
-
----
-
-## Summary: Phase Mapping
-
-| Pitfall | Phase | Severity |
-|---------|-------|----------|
-| 1.1 Promotion window race | Phase 1 - Core | Critical |
-| 1.2 Memory wheel drift from DB | Phase 1 - Core | High |
-| 1.3 Non-power-of-two wheel sizes | Phase 1 - Core | Medium |
-| 1.4 Wheel rebuild dropping in-flight | Phase 1 - Partitions | Critical |
-| 2.1 Hot row contention on next_fire_time | Phase 1 - Schema | High |
-| 2.2 Index bloat from state churn | Phase 1 - Schema | High |
-| 2.3 Connection pool exhaustion | Phase 1 - Infrastructure | High |
-| 2.4 Sequential scan on job polling | Phase 1 - Schema | High |
-| 3.1 Fencing token not checked on writes | Phase 1 - Leases | Critical |
-| 3.2 Lease renewal goroutine outlives ownership | Phase 1 - Leases | Critical |
-| 3.3 Thundering herd on lease expiry | Phase 2 - Cluster | Medium |
-| 3.4 Partition count impossible to change | Phase 1 - Architecture | High |
-| 4.1 Reconnect storm after restart | Phase 2 - Transport | Medium |
-| 4.2 Half-open connections | Phase 2 - Transport | High |
-| 4.3 Message ordering and backpressure | Phase 2 - Transport | Medium |
-| 4.4 Executor identity confusion | Phase 2 - Transport | Medium |
-| 5.1 Clock disagreement on "now" | Phase 1 - Core | Critical |
-| 5.2 DST double-fire / missed fire | Phase 1 - Scheduling | High |
-| 5.3 Lease TTL miscalculated under skew | Phase 1 - Leases | Critical |
-| 6.1 catch_up without cap | Phase 1 - Misfire | High |
-| 6.2 Grace window inconsistency | Phase 1 - Misfire | Medium |
-| 6.3 Misfire evaluated before dependencies | Phase 1 - Design | High |
-| 6.4 Backpressure override oscillation | Phase 2 - Hardening | Medium |
-| 7.1 Cycle detection not transactional | Phase 1 - Dependencies | Critical |
-| 7.2 Fan-out resolution storm | Phase 1 - Dependencies | High |
-| 7.3 Threshold mode partial failures | Phase 1 - Dependencies | High |
-| 7.4 Cross-tenant dependency leak | Phase 1 - Security | Critical |
-| 7.5 Stale deps after version change | Phase 1 - Versioning | Medium |
-
----
-
-*Research completed: 2026-02-21*
-*Source: Domain expertise applied to tick-engine project specifications (PROJECT.md, concepts.md, ARCHITECTURE.md, CONCERNS.md)*
+*Pitfalls research for: Tick Engine v1.1 Runtime Engine*
+*Researched: 2026-02-24*

@@ -1,492 +1,610 @@
-# Feature Research: Distributed Scheduling Systems
+# Feature Landscape: v1.1 Runtime Engine
 
-**Research Date:** 2026-02-21
-**Dimension:** Features
-**Systems Studied:** Quartz (Java), Temporal (Go/multi-lang), Apache Airflow (Python), db-scheduler (Java), Celery Beat (Python)
-**Focus Areas:** Scheduling primitives, execution models, dependency handling, multi-tenancy, observability, failure handling
-
----
-
-## Landscape Summary
-
-Distributed scheduling systems span a wide spectrum from lightweight DB-polled schedulers (db-scheduler) through enterprise job schedulers (Quartz) to full workflow orchestration engines (Temporal, Airflow). The feature set a system offers determines where it sits on this spectrum. Tick Engine targets the middle ground: a scheduling-focused system with dependency support, multi-tenancy, and high-throughput dispatch -- more capable than db-scheduler or Quartz, but deliberately not a workflow orchestration engine like Temporal or Airflow.
+**Domain:** Distributed scheduling engine -- runtime execution layer
+**Researched:** 2026-02-24
+**Scope:** NEW features for v1.1 only. v1.0 features (CRUD, scheduling primitives, partition leasing, occurrence materialization, job execution, retry, DLQ, audit log, cycle detection) are already shipped.
 
 ---
 
-## Feature Comparison Matrix
+## Existing v1.0 Foundation (Dependencies Available)
 
-| Feature | Quartz | Temporal | Airflow | db-scheduler | Celery Beat | Tick Engine (planned) |
-|---|---|---|---|---|---|---|
-| **Cron scheduling** | Yes | Yes (schedules) | Yes (DAG scheduling) | Yes | Yes | Yes |
-| **One-time scheduling** | Yes (SimpleTrigger) | Yes (StartWorkflow) | Limited (manual trigger) | Yes (one-time tasks) | No | Yes |
-| **Interval scheduling** | Yes (SimpleTrigger) | Yes | Yes (timedelta) | Yes (FixedDelay) | Yes | Yes |
-| **Timezone support** | Yes | Yes | Yes | No | Yes (celery-redbeat) | Yes |
-| **Misfire policies** | Yes (3 policies) | N/A (durable) | Yes (catchup flag) | Limited (dead execution) | No | Yes (5 policies) |
-| **DAG dependencies** | No | Yes (child workflows) | Yes (core feature) | No | No | Yes |
-| **Multi-tenancy** | No (single-app) | Yes (namespaces) | Limited (multi-tenant DAGs) | No | No | Yes (core) |
-| **Horizontal scaling** | Clustered (DB-lock) | Yes (native) | Yes (CeleryExecutor) | Yes (DB polling) | No (single-beat) | Yes (partition-based) |
-| **Dead-letter queue** | No | No (retries infinite) | No (task marked failed) | No | No | Yes |
-| **Audit logging** | No | Yes (event history) | Yes (task instance logs) | No | No | Yes |
-| **Retry with backoff** | Misfire-based | Yes (native, configurable) | Yes (retries param) | Limited | Yes (Celery retries) | Yes |
-| **Idempotency keys** | No | Yes (workflow ID) | No (task instance key) | No | No | Yes |
-| **Backpressure** | No | Yes (task queue backpressure) | Yes (pool limits) | Implicit (poll rate) | No | Yes (quota-based) |
-| **WebSocket transport** | No (RMI/JMX) | No (gRPC) | No (Celery/K8s) | No (DB only) | No (Redis/RabbitMQ) | Yes |
+These are already built and serve as dependencies for v1.1 features:
+
+| Existing Capability | Where It Lives | v1.1 Features That Depend On It |
+|---|---|---|
+| Materializer tick loop (1s ticker, per-partition) | `scheduler/materializer.go` | Time wheel replaces its DB-polling inner loop |
+| Dispatcher with semaphore, handler registry, retry | `dispatch/dispatcher.go` | WebSocket dispatch replaces in-process goroutine model |
+| Job state machine (queued/running/succeeded/failed/dead_lettered) | `domain/job.go` | DAG resolution adds "blocked" gating before queued |
+| Tenant quotas (max_schedules, max_concurrent_jobs, qps) | `domain/tenant.go` | Backpressure extends with saturation overrides |
+| Partition leasing with fencing tokens | `partition/lease_store.go` | Time wheel is per-partition, control plane sends rebalance |
+| DAG cycle detection at definition time | `service/dag.go` | Runtime resolution evaluates dependencies at job creation |
+| Run tracking with attempts | `domain/run.go` | History API queries runs table with filtering |
+| Dead-letter queue with metadata | `dispatch/dispatcher.go` | Retention TTL applies to DLQ archival |
+| slog-based logging throughout | all packages | Structured logging adds correlation fields |
+| ScheduleDefinition.DependsOn field | `domain/schedule.go` | Runtime DAG resolution reads this at materialization |
 
 ---
 
-## 1. Scheduling Primitives
+## 1. Two-Tier Time Wheel
 
 ### Table Stakes
 
-#### F-SP-1: Cron Expressions
-**What:** Standard cron-syntax scheduling (5 or 6 field) with timezone awareness.
-**Who has it:** All five systems support cron or cron-like scheduling.
-**Complexity:** Low. Well-understood parsing libraries exist for every language (robfig/cron for Go).
-**Dependencies:** Timezone database (IANA tzdata).
-**Why table stakes:** Users will not adopt a scheduler that cannot express "run at 2am every Monday." This is the most basic expectation.
+#### F-TW-1: Per-Partition Memory Wheel with 1-Second Tick
+**What:** In-memory time wheel per owned partition. Array of 60 slots (one per second in the current minute), each slot holding a list of occurrence references. Ticker pops the current slot every second and fires materialization.
+**Complexity:** Medium
+**Dependencies on v1.0:** Replaces the inner loop of `Materializer.tick()` which currently queries DB every tick. Partition ownership from `PartitionOwner` interface unchanged.
+**Why table stakes:** The entire v1.1 milestone exists to move from DB-polling to time wheel dispatch. Without this, the project has no purpose. Current DB polling at 1s intervals creates unnecessary load at scale.
+**Implementation notes:** Use a circular buffer `[60][]OccurrenceRef`. On tick, drain `slots[currentSecond]`. When the minute rolls over, the wheel wraps. Go's `time.Ticker` at 1s is sufficient; no need for custom clock.
 
-#### F-SP-2: One-Time (Delayed) Tasks
-**What:** Schedule a task to run once at a specific future time.
-**Who has it:** Quartz (SimpleTrigger), Temporal (StartWorkflow with delay), db-scheduler (one-time tasks). Airflow and Celery Beat have limited/no support.
-**Complexity:** Low. Simpler than recurring schedules -- just store and fire.
-**Dependencies:** None beyond core scheduler loop.
-**Why table stakes:** Dynamic one-time tasks (e.g., "cancel order if not paid in 30 minutes") are explicitly in Tick Engine's target use cases.
+#### F-TW-2: DB Minute-Buckets as Source of Truth
+**What:** Occurrences stored in DB with a `minute_bucket` column (truncated to minute). The DB remains the authoritative source. Memory wheel is a read-through cache.
+**Complexity:** Low
+**Dependencies on v1.0:** `occurrences` table already exists with `scheduled_time`. Add `minute_bucket` as a computed/indexed column or derive it from `scheduled_time` at query time.
+**Why table stakes:** Per PROJECT.md locked decision: "DB remains the durable source of truth; memory wheel is a cache." Without DB buckets, restart recovery is impossible.
+**Implementation notes:** Index on `(partition_id, minute_bucket, state)` enables efficient promotion queries. A minute bucket is simply `date_trunc('minute', scheduled_time)`.
 
-#### F-SP-3: Fixed Interval Scheduling
-**What:** Run a task every N seconds/minutes/hours, independent of wall clock.
-**Who has it:** All five systems in some form. db-scheduler has FixedDelay (runs N after last completion) and Recurring (fixed rate). Quartz has SimpleTrigger with repeat interval.
-**Complexity:** Low. Simpler than cron since no calendar math required.
-**Dependencies:** None beyond core scheduler loop.
-**Why table stakes:** Common pattern for polling, cleanup, and heartbeat-style tasks.
+#### F-TW-3: Promotion Window (DB to Memory)
+**What:** Periodic promotion loop loads upcoming DB minute-buckets into the memory wheel. Configurable lookahead (default: 2 minutes ahead). Runs once per minute or on-demand after rebalance.
+**Complexity:** Medium
+**Dependencies on v1.0:** Uses existing `OccurrenceWriter` and `ScheduleQuerier` interfaces for DB reads.
+**Why table stakes:** The wheel is useless without data in it. Promotion is the bridge between durable storage and fast dispatch. The promotion window determines how far ahead the system can see.
+**Implementation notes:** Query: `SELECT * FROM occurrences WHERE partition_id = $1 AND minute_bucket BETWEEN $2 AND $3 AND state = 'due'`. Dedupe against already-loaded slots by `dedupe_key`.
 
-#### F-SP-4: Timezone Support
-**What:** Schedule evaluation respects the configured timezone, including DST transitions.
-**Who has it:** Quartz, Temporal, Airflow, Celery Beat. db-scheduler does NOT support timezones natively.
-**Complexity:** Medium. DST transitions create edge cases (2am fires twice or not at all). Requires IANA timezone database and careful handling of ambiguous/skipped times.
-**Dependencies:** IANA tzdata, cron expression evaluator.
-**Why table stakes:** Any production scheduler serving global tenants needs timezone support. Without it, users must compute UTC offsets themselves and handle DST manually.
-
-#### F-SP-5: Schedule Lifecycle Management (CRUD + Pause/Resume)
-**What:** Create, read, update, delete schedules. Pause and resume without deleting.
-**Who has it:** All five systems in some form. Quartz has full lifecycle. Airflow has DAG pause. Temporal has schedule pause. db-scheduler supports it via API.
-**Complexity:** Low-Medium. Pause/resume requires careful handling of in-flight jobs and next-fire-time computation.
-**Dependencies:** Version control on definitions, state machine for schedule status.
-**Why table stakes:** Basic operational requirement. Operators need to stop a schedule during an incident without destroying its definition.
+#### F-TW-4: DB Reload and Reconcile on Partition Rebalance
+**What:** When a partition ownership changes (detected via Raft membership or lease acquisition), the new owner rebuilds the memory wheel from DB minute-buckets, identifies any in-flight jobs for the partition, and reconciles their states.
+**Complexity:** High
+**Dependencies on v1.0:** `PartitionOwner.OwnedPartitions()` provides ownership changes. `FencedExec` pattern validates fencing tokens during reconciliation writes.
+**Why table stakes:** Without reconciliation, partition handoff loses in-flight work. This is the correctness guarantee during horizontal scaling events.
+**Implementation notes:** Reconciliation steps: (1) Load all due occurrences for the partition into wheel. (2) Query jobs in `queued`/`running` state for the partition. (3) Running jobs with expired heartbeats get timed out. (4) Apply misfire policy to any occurrences that became overdue during the handoff gap.
 
 ### Differentiators
 
-#### F-SP-6: Misfire Policies (Multiple Strategies)
-**What:** Configurable behavior when a scheduled time is missed (node outage, backlog, pause). Strategies: skip, fire_now, catch_up, next_only, clamp.
-**Who has it:** Quartz has 3 misfire policies (smart, fire-now, do-nothing). Airflow has a boolean `catchup` flag. Temporal does not need this (durable execution model means nothing is "missed"). db-scheduler has dead-execution detection but no configurable policy. Celery Beat has no misfire handling.
-**Complexity:** Medium-High. Five policies, each with edge cases. Must interact correctly with backpressure, grace windows, and the promotion loop.
-**Dependencies:** F-SP-1/2/3 (schedule types), grace window config, backpressure integration.
-**Why differentiating:** Quartz's misfire handling is notoriously confusing (different behavior per trigger type). Offering clear, per-schedule configurable policies with a grace window is a meaningful improvement.
-
-#### F-SP-7: Dynamic Schedule Creation at Runtime
-**What:** Create schedules via API at runtime (not just static configuration).
-**Who has it:** Quartz (full API), Temporal (schedule API), db-scheduler (programmatic). Airflow is primarily file-based DAG definitions (dynamic DAGs are possible but second-class). Celery Beat requires config or database backend.
-**Complexity:** Low. API-driven is the natural model for Tick Engine.
-**Dependencies:** Manager API, validation layer, quota enforcement.
-**Why differentiating:** Airflow's file-based model makes dynamic scheduling awkward. Being fully API-driven from day one is an advantage for embedding in other services.
+#### F-TW-5: Tunable Promotion Window Per Node
+**What:** Each node can configure its own promotion lookahead (e.g., 1 minute for low-latency nodes, 5 minutes for batch-heavy nodes). Exposed as a config knob.
+**Complexity:** Low
+**Dependencies on v1.0:** Config layer (`internal/config/config.go` using koanf).
+**Why differentiating:** Most time wheel implementations use a fixed window. Per-node tuning lets operators optimize for their workload profile without code changes.
+**Implementation notes:** Add `scheduler.promotion_window` to config.toml. Default 2m. Range: 1m-10m.
 
 ### Anti-Features
 
-#### F-SP-X1: Sub-Second Scheduling
-**What:** Tick precision below 1 second (millisecond-level scheduling).
-**Who has it:** Temporal (workflow timers can be sub-second). Not typical for job schedulers.
-**Why NOT build:** Massively increases complexity of the time wheel, tick loop, and clock synchronization. 1-second granularity covers all stated use cases. Sub-second scheduling pushes into real-time territory that requires fundamentally different architecture.
+#### F-TW-X1: Redis or Cache Tier Between Memory and DB
+**What:** Adding Redis or memcached as a third tier between the in-memory wheel and PostgreSQL.
+**Why NOT build:** Per PROJECT.md out-of-scope decision. Two tiers (memory + DB) are sufficient. A cache tier adds operational complexity (cache invalidation, consistency), another failure mode, and another infrastructure dependency. The promotion window already serves as the "cache fill" mechanism.
 
-#### F-SP-X2: Calendar-Based Scheduling (Business Days, Holidays)
-**What:** Schedule expressions that understand business calendars, holidays, fiscal quarters.
-**Who has it:** Quartz (Calendar exclusions). Airflow has some timetable plugins.
-**Why NOT build (v1):** Significant complexity to model arbitrary calendars. Can be layered on later via custom trigger types or external calendar resolution. Focus v1 on cron/interval/one-time.
+#### F-TW-X2: Sub-Second Tick Precision
+**What:** Tick resolution below 1 second (millisecond-level wheel slots).
+**Why NOT build:** Per PROJECT.md constraint. 1-second granularity is the design target. Sub-second requires fundamentally different clock synchronization, increases CPU overhead per tick, and is not needed for the stated use cases (~1000 QPS of scheduled tasks, not real-time streaming).
 
 ---
 
-## 2. Execution Models
+## 2. WebSocket Dispatch (Push-Hint / Pull-Claim)
 
 ### Table Stakes
 
-#### F-EM-1: At-Least-Once Delivery
-**What:** Every scheduled task fires at least once, even under node failures.
-**Who has it:** All five systems guarantee this (or aim to). It is the baseline correctness contract.
-**Complexity:** Medium. Requires durable storage, lease-based ownership, and failure detection.
-**Dependencies:** Durable store, lease mechanism, failure detection (heartbeat/TTL).
-**Why table stakes:** Without at-least-once, the scheduler is unreliable. This is the minimum viable correctness guarantee.
+#### F-WS-1: Persistent WebSocket Connections (Scheduler <-> Executor)
+**What:** Executors maintain persistent WebSocket connections to scheduler nodes. Connection includes authentication (tenant context), executor ID, and capability advertisement.
+**Complexity:** Medium
+**Dependencies on v1.0:** `api/server.go` already runs an HTTP server via chi. WebSocket upgrade on a new `/ws/executor` endpoint.
+**Why table stakes:** The entire dispatch model for v1.1 requires persistent connections. Without WebSocket, there is no push channel and the system stays on DB polling.
+**Implementation notes:** Use `coder/websocket` (formerly nhooyr/websocket) for idiomatic Go context support and low memory overhead (~2KB per connection). Prefer over gorilla/websocket for modern Go projects. Connection lifecycle: upgrade -> authenticate -> register in connection registry -> heartbeat loop -> graceful close.
 
-#### F-EM-2: Distributed Execution (Multiple Workers)
-**What:** Tasks can be executed by any available worker in a pool.
-**Who has it:** All five systems. Quartz clusters share a DB. Temporal has worker pools. Airflow has CeleryExecutor/KubernetesExecutor. db-scheduler uses competing consumers. Celery Beat dispatches to Celery workers.
-**Complexity:** Medium. Requires work distribution, load balancing, and coordination.
-**Dependencies:** Lease/claim mechanism, worker registry.
-**Why table stakes:** A single-node scheduler is not distributed. Multiple workers executing tasks is the entire point.
+#### F-WS-2: Push-Hint Messages (Scheduler to Executor)
+**What:** When the time wheel fires a due occurrence and creates a job, the scheduler sends a lightweight hint message over WebSocket to the executor. Hint contains `{job_id, schedule_id, handler_ref, partition_key}`. Hints are best-effort -- dropped hints are safe because the pull path is authoritative.
+**Complexity:** Medium
+**Dependencies on v1.0:** Replaces the direct `m.dispatcher.Dispatch()` call in `materializer.go:300`. Instead of dispatching in-process, materializer publishes a hint over the WebSocket to the appropriate executor.
+**Why table stakes:** The push half of push-hint/pull-claim. Without hints, executors must poll the DB continuously, which is the current v1.0 model. Hints reduce dispatch latency from poll-interval to near-zero.
+**Implementation notes:** JSON-encoded hint messages. Include `hint_id` (ULID) for logging/dedup. Fan-out: scheduler picks executor based on partition affinity or round-robin among connected executors.
 
-#### F-EM-3: Configurable Retry with Backoff
-**What:** Failed tasks retry with configurable max attempts, backoff strategy (exponential, linear), jitter, and retry window.
-**Who has it:** Temporal (native, highly configurable). Airflow (retries + retry_delay). Celery (retry with countdown/max_retries). Quartz (misfire-based, not true retry). db-scheduler (limited).
-**Complexity:** Medium. State machine for job retry lifecycle. Must handle lease expiry, backoff computation, and max-attempts cutoff.
-**Dependencies:** Job state machine, retry policy configuration.
-**Why table stakes:** Transient failures are common in distributed systems. Without configurable retry, every task handler must implement its own retry logic.
+#### F-WS-3: Pull-Claim Job Acquisition (Executor from DB)
+**What:** Upon receiving a hint (or on a poll timer as fallback), the executor claims the job from DB using `SELECT ... FOR UPDATE SKIP LOCKED`. The DB lease is the authoritative ownership grant, not the hint.
+**Complexity:** Medium
+**Dependencies on v1.0:** Extends existing `JobStore` interface. The `SELECT FOR UPDATE SKIP LOCKED` pattern is already conceptually present in the system (jobs table has state transitions).
+**Why table stakes:** The pull half of push-hint/pull-claim. Without DB-authoritative claiming, the system cannot guarantee at-least-once delivery under hint loss, executor crashes, or duplicate hints.
+**Implementation notes:** Query: `UPDATE jobs SET state = 'running', executor_id = $1, fencing_token = $2 WHERE job_id = $3 AND state = 'queued' RETURNING *`. The `RETURNING` clause confirms the claim succeeded (another executor may have claimed it first).
 
-#### F-EM-4: Task Timeout Enforcement
-**What:** Kill or mark failed a task that exceeds its configured timeout.
-**Who has it:** Temporal (activity/workflow timeouts), Airflow (execution_timeout), Celery (time_limit/soft_time_limit). Quartz and db-scheduler have limited timeout support.
-**Complexity:** Medium. Requires either active timeout monitoring (lease expiry) or periodic stuck-job detection.
-**Dependencies:** Lease TTL mechanism, heartbeat from executors.
-**Why table stakes:** Without timeouts, a stuck task blocks its slot forever. Unacceptable in production.
+#### F-WS-4: Reconnection and Fallback Polling
+**What:** When the WebSocket connection drops, the executor (a) attempts reconnection with exponential backoff, and (b) immediately falls back to periodic DB polling to ensure no jobs are missed during the disconnected window.
+**Complexity:** Medium
+**Dependencies on v1.0:** None new. Fallback polling is essentially the v1.0 dispatch model.
+**Why table stakes:** WebSocket connections are unreliable in production (network partitions, load balancer timeouts, process restarts). Without fallback polling, a disconnected executor stops processing entirely.
+**Implementation notes:** Reconnect backoff: 100ms, 200ms, 400ms, ... capped at 30s. During disconnection, poll DB every 1-2s (same as v1.0 tick interval). On reconnection, immediately request any missed hints or just rely on the next poll cycle.
 
 ### Differentiators
 
-#### F-EM-5: Push-Hint / Pull-Claim Dispatch Pattern
-**What:** Scheduler sends best-effort hints over persistent connections (WebSocket); executor claims and leases from DB authoritatively. Hints reduce latency; DB pull ensures correctness.
-**Who has it:** None of the compared systems use this exact pattern. Temporal uses gRPC long-polling. Airflow uses Celery message broker or K8s pods. db-scheduler uses DB polling. Quartz uses DB row locking.
-**Complexity:** High. Requires WebSocket connection management, hint routing, reconnection handling, and fallback to pure polling.
-**Dependencies:** WebSocket infrastructure, partition-aware routing, executor connection registry.
-**Why differentiating:** Combines the low-latency of push-based dispatch with the correctness of pull-based claiming. Pure polling (db-scheduler, Quartz) has inherent latency; pure push (message brokers) has delivery guarantee challenges.
-
-#### F-EM-6: Idempotent Execution Keys
-**What:** Every job carries an idempotency key that handlers use to guarantee exactly-once effects, even under at-least-once delivery.
-**Who has it:** Temporal (workflow ID as dedup key). Others do not provide this natively -- it is left to the application.
-**Complexity:** Medium. Key generation from schedule + occurrence + template. Unique constraint enforcement in DB.
-**Dependencies:** Dedupe key generation, unique DB constraints.
-**Why differentiating:** Most schedulers punt idempotency to the application. Providing framework-level idempotency keys significantly reduces handler complexity and the risk of double-execution bugs.
-
-#### F-EM-7: Dead-Letter Queue
-**What:** Jobs that exhaust all retries are moved to a dead-letter store for inspection, manual replay, or archival rather than being silently dropped.
-**Who has it:** None of the five systems have a first-class DLQ for scheduled jobs. Temporal keeps failed workflows in history. Airflow marks task instances as failed. Celery has a DLQ concept at the broker level but not at the scheduler level.
-**Complexity:** Medium. Separate table/store, metadata capture (final error, attempts, payload), UI/API for inspection and replay.
-**Dependencies:** F-EM-3 (retry exhaustion), storage, replay mechanism.
-**Why differentiating:** Operationally critical. When something fails permanently, operators need to see it, understand why, and replay it. Providing this at the scheduler level rather than relying on broker-level or ad-hoc solutions is a real advantage.
-
-#### F-EM-8: Partition-Based Horizontal Scaling
-**What:** Work is partitioned by hash(tenant_id, schedule_id/partition_key). Each partition is owned by one scheduler via lease. Adding nodes rebalances partitions.
-**Who has it:** Temporal (shard-based internally). Airflow scales executors but the scheduler itself was single-process until Airflow 2.x (now HA with multiple schedulers). Quartz uses DB row locking (not partition-based). db-scheduler uses competing consumers (no partitions).
-**Complexity:** High. Partition assignment, lease management, rebalance protocol, wheel rebuild on ownership change.
-**Dependencies:** Lease infrastructure, consistent hashing or partition table, rebalance reconciliation.
-**Why differentiating:** True partitioned ownership is cleaner than DB-lock contention (Quartz) or competing-consumer polling (db-scheduler). It enables per-partition time wheels and predictable ownership.
+#### F-WS-5: Executor Connection Registry with Health Tracking
+**What:** Scheduler maintains an in-memory registry of connected executors with their last-seen heartbeat, claimed partitions, current load (active job count), and capabilities. Used for intelligent hint routing.
+**Complexity:** Medium
+**Dependencies on v1.0:** New component. Integrates with partition manager for affinity-based routing.
+**Why differentiating:** Enables load-aware dispatch (send hints to least-loaded executor), partition affinity (prefer executors that already have handler state for a partition), and operational visibility (which executors are connected, what are they doing).
+**Implementation notes:** `sync.Map` or mutex-protected map keyed by executor ID. Updated on connection, heartbeat, claim, and completion events.
 
 ### Anti-Features
 
-#### F-EM-X1: Durable Execution / Replay-Based Recovery
-**What:** Record every step of task execution and replay from checkpoint on failure (Temporal's core model).
-**Who has it:** Temporal (event sourcing + deterministic replay).
-**Why NOT build:** This is an entire execution runtime, not a scheduler. It fundamentally changes the programming model (deterministic workflows). Tick Engine is a scheduler with at-least-once delivery, not a workflow engine. Explicitly out of scope per PROJECT.md.
+#### F-WS-X1: gRPC Transport
+**What:** Use gRPC streaming instead of WebSocket for executor connections.
+**Why NOT build:** Per PROJECT.md locked decision. WebSocket was chosen for HTTP compatibility and simpler operational model. gRPC would require protobuf schema management, gRPC-specific load balancers, and different debugging tools. WebSocket is sufficient for the push-hint pattern.
 
-#### F-EM-X2: Container/Pod-Per-Task Execution
-**What:** Spin up an isolated container or Kubernetes pod for each task execution.
-**Who has it:** Airflow (KubernetesExecutor), some Temporal deployments.
-**Why NOT build:** Tick Engine uses embedded executors connected via WebSocket. Container orchestration is a separate concern. Adding K8s integration would introduce massive operational complexity and couple the scheduler to a specific infrastructure platform.
+#### F-WS-X2: Guaranteed Hint Delivery (At-Least-Once Hints)
+**What:** Ensure every hint is delivered to at least one executor with acknowledgment and retry.
+**Why NOT build:** Defeats the purpose of the pattern. Hints are deliberately best-effort. The DB pull path is the reliability mechanism. Adding delivery guarantees to hints duplicates the DB's role and adds complexity (hint queue, ack tracking, retry logic) without improving correctness.
 
 ---
 
-## 3. Dependency Handling
+## 3. DAG Runtime Dependency Resolution
 
 ### Table Stakes
 
-#### F-DH-1: Basic DAG Dependencies (Job A before Job B)
-**What:** Define that one job must complete before another can start. Cycle detection at definition time.
-**Who has it:** Airflow (core feature -- DAGs are the entire abstraction). Temporal (child/signal workflows). Quartz and db-scheduler have NO dependency support. Celery has chains/chords but these are task-graph primitives, not scheduler-level dependencies.
-**Complexity:** Medium-High. DAG validation, dependency state tracking, completion event propagation, topological ordering.
-**Dependencies:** Dependency state machine, job completion events, cycle detection algorithm.
-**Why table stakes (for Tick Engine's positioning):** Since Tick Engine explicitly targets DAG-style dependencies as a core feature, this is table stakes for its own positioning. Note: for a pure job scheduler (db-scheduler, Quartz), dependencies are NOT table stakes.
+#### F-DAG-1: Dependency State Tracking Per Job
+**What:** When a job is created from an occurrence whose schedule has `depends_on`, create a `dependency_state` record in `pending` state. The job stays in `blocked` state (new state, between materialization and `queued`) until dependencies resolve.
+**Complexity:** Medium
+**Dependencies on v1.0:** `ScheduleDefinition.DependsOn` field already stores dependency schedule IDs. `service/dag.go` already does cycle detection at definition time. Need new `dependency_states` table and `blocked` state in job FSM.
+**Why table stakes:** DAG dependencies are a core Tick Engine differentiator. v1.0 validated the DAG model at definition time; v1.1 must enforce it at runtime. Without state tracking, dependencies are decorative.
+**Implementation notes:** New table: `dependency_states(id, tenant_id, job_id, upstream_schedule_id, upstream_job_id, mode, state, resolved_at)`. Job FSM update: add `JobStateBlocked` with transitions `blocked -> queued` (deps met) and `blocked -> failed` (deps failed/timed out).
+
+#### F-DAG-2: Completion Event Propagation
+**What:** When a job completes, query for downstream dependency_state records that reference its schedule, evaluate whether their gate condition is now met, and transition met dependencies from `pending` to `ready` (which unblocks the dependent job to `queued`).
+**Complexity:** Medium-High
+**Dependencies on v1.0:** `handleSuccess` in `dispatcher.go` is the completion point. Need to add a dependency resolution step after job completion.
+**Why table stakes:** Dependencies without propagation are useless. This is the runtime enforcement mechanism.
+**Implementation notes:** On job completion: (1) Query `dependency_states WHERE upstream_schedule_id = $1 AND state = 'pending'`. (2) For each, evaluate gate condition. (3) If met, transition dependent job from `blocked` to `queued`. Must be idempotent (safe for replay).
+
+#### F-DAG-3: "All" Gate (Default)
+**What:** Dependent job unblocks only when ALL upstream dependencies have completed successfully. If any upstream fails, the dependent job fails with `upstream_failed`.
+**Complexity:** Medium
+**Dependencies on v1.0:** F-DAG-1 (state tracking), F-DAG-2 (propagation).
+**Why table stakes:** This is the most common and expected dependency behavior. Airflow's default trigger rule is `all_success`. Every DAG scheduler supports this. Without it, DAG dependencies are incomplete.
+**Implementation notes:** For each pending dependency_state of a blocked job, check if all upstream jobs for the same occurrence window are in `succeeded` state. If any upstream is `failed`/`dead_lettered`, transition dependent to `failed` with reason "upstream_failed".
 
 ### Differentiators
 
-#### F-DH-2: Multiple Resolution Modes (All/Any/Threshold)
-**What:** Dependencies resolve via different policies: `all` (every upstream must complete), `any` (first upstream to complete unblocks), `threshold` (N of M upstreams must complete).
-**Who has it:** Airflow has `trigger_rule` with similar semantics (all_success, one_success, all_done, etc.). Temporal has similar patterns via signal/child workflows but not as declarative. No other system offers threshold-based resolution.
-**Complexity:** High. Each mode has different state tracking. Threshold requires counting completed upstreams. Must handle upstream failures correctly per mode.
-**Dependencies:** F-DH-1 (basic dependencies), dependency state machine.
-**Why differentiating:** `any` and `threshold` modes enable fan-out/fan-in patterns and resilient pipelines where partial upstream completion is sufficient. Airflow has trigger_rules but they are DAG-run scoped, not cross-schedule.
+#### F-DAG-4: "Any" Gate
+**What:** Dependent job unblocks when ANY ONE upstream dependency completes successfully. The first successful upstream triggers the downstream. Remaining upstreams are ignored for gating purposes (they still run to completion).
+**Complexity:** Medium
+**Dependencies on v1.0:** F-DAG-1, F-DAG-2.
+**Why differentiating:** Enables fan-out/race patterns. "Send notification via whichever channel responds first." Airflow has `one_success` trigger rule, but it is DAG-run scoped. No lightweight scheduler offers this.
+**Implementation notes:** On any upstream completion, check if mode is `any` and at least one upstream succeeded. If so, transition dependent to `queued`. Must not double-trigger if multiple upstreams complete near-simultaneously (use CAS on dependency_state).
 
-#### F-DH-3: Dependency Timeouts
-**What:** If a dependency is not resolved within a configured timeout, the dependent job either fails or is forcibly unblocked.
-**Who has it:** Airflow has `execution_timeout` but not dependency-specific timeouts. Temporal has workflow/activity timeouts that can serve this purpose. No other system has explicit dependency timeouts.
-**Complexity:** Medium. Timeout monitoring loop, policy decision (fail vs. force-unblock), integration with dependency state machine.
-**Dependencies:** F-DH-1, timeout monitoring infrastructure.
-**Why differentiating:** Without dependency timeouts, a failed upstream can silently block downstream jobs forever. This is a common production issue with Airflow DAGs that requires manual intervention.
+#### F-DAG-5: "Threshold" Gate
+**What:** Dependent job unblocks when N of M upstream dependencies complete successfully. Configurable threshold per dependency definition.
+**Complexity:** Medium-High
+**Dependencies on v1.0:** F-DAG-1, F-DAG-2.
+**Why differentiating:** Enables quorum patterns. "Process results once 3 of 5 data sources are ready." No compared scheduler offers threshold-based gating. Airflow does not have this.
+**Implementation notes:** `dependencies` table needs a `threshold` column (integer). On upstream completion: count succeeded upstreams for this dependent job. If count >= threshold, unblock. Edge case: if (M - failed_count) < threshold, the gate can never be met -- fail the dependent early.
 
-#### F-DH-4: Cross-Schedule Dependencies
-**What:** Dependencies between jobs from different schedule definitions, not just within a single DAG run.
-**Who has it:** Airflow has `ExternalTaskSensor` (polling-based, fragile). Temporal can model this via signals between workflows. No other system supports this.
-**Complexity:** High. Cross-schedule dependencies complicate the data model (dependency references can be schedule-level or job-level), require cross-partition coordination, and make cycle detection harder.
-**Dependencies:** F-DH-1, cross-partition event propagation.
-**Why differentiating:** Airflow's ExternalTaskSensor is widely acknowledged as a pain point (polling-based, timing-sensitive, fragile). A first-class cross-schedule dependency model is a meaningful improvement.
+#### F-DAG-6: Dependency Timeout
+**What:** If a dependency gate is not resolved within a configured duration, the dependent job either fails or is forcibly unblocked (configurable policy: `fail` or `force_run`).
+**Complexity:** Medium
+**Dependencies on v1.0:** F-DAG-1. Timeout monitoring can piggyback on the materializer's tick loop or a dedicated sweep.
+**Why differentiating:** Without timeouts, a failed upstream can silently block downstream jobs forever. This is a well-known operational pain point with Airflow DAGs. Explicit dependency timeouts with configurable policy (fail vs. force-run) is rare.
+**Implementation notes:** `dependencies` table needs a `timeout_ms` column. Sweep query: `SELECT * FROM dependency_states WHERE state = 'pending' AND created_at + timeout < now()`. Apply configured policy.
 
 ### Anti-Features
 
-#### F-DH-X1: Dynamic DAG Modification at Runtime
-**What:** Add or remove dependency edges while a DAG is executing.
-**Who has it:** Temporal (dynamic child workflows). Not Airflow (DAG structure is fixed per run).
-**Why NOT build:** Extremely complex to reason about correctness when the graph changes mid-execution. Static DAG definitions (validated at creation time) are safer and sufficient for Tick Engine's use cases. Dynamic modifications can be achieved by creating new schedule versions.
+#### F-DAG-X1: Dynamic DAG Modification at Runtime
+**What:** Adding or removing dependency edges while jobs are in-flight.
+**Why NOT build:** Impossible to reason about correctness when the graph changes mid-execution. Per original FEATURES.md research. Modify the schedule definition version instead.
 
-#### F-DH-X2: Data Passing Between Dependent Jobs
-**What:** Output of Job A is automatically available as input to Job B via the scheduler.
-**Who has it:** Airflow (XCom). Temporal (workflow return values).
-**Why NOT build:** This pushes the scheduler toward being a data pipeline / workflow engine. Jobs should communicate through external stores or include sufficient context in their payloads. XCom is one of Airflow's most criticized features (hidden coupling, data size limits, serialization issues).
+#### F-DAG-X2: Data Passing Between Dependent Jobs (XCom-style)
+**What:** Output of upstream job automatically available as input to downstream job.
+**Why NOT build:** Pushes the scheduler toward workflow engine territory. XCom is one of Airflow's most criticized features. Jobs should communicate through external stores or payload context.
 
 ---
 
-## 4. Multi-Tenancy
+## 4. Backpressure with Tenant Quotas
 
 ### Table Stakes
 
-#### F-MT-1: Tenant Isolation (Data Separation)
-**What:** Each tenant's schedules, jobs, and runs are logically isolated. One tenant cannot see or affect another tenant's data.
-**Who has it:** Temporal (namespaces provide full isolation). Airflow has limited multi-tenancy (typically separate Airflow instances per team). Quartz, db-scheduler, and Celery Beat have no multi-tenancy.
-**Complexity:** Medium. Tenant ID on every table, enforced in every query. Must be pervasive -- a single query missing the tenant filter is a data leak.
-**Dependencies:** Tenant model in schema, tenant context propagation in all API paths.
-**Why table stakes (for Tick Engine):** Multi-tenancy is a stated core design goal. Without data isolation, the system is unusable as a shared service.
+#### F-BP-1: Executor-Level Admission Control
+**What:** Each executor enforces its `MaxConcurrentPerExecutor` limit (already exists in v1.0 as semaphore). When full, new hint-triggered claims are deferred -- the job stays in `queued` state in DB for later pickup.
+**Complexity:** Low (already partially built)
+**Dependencies on v1.0:** `Dispatcher.sem` channel already provides this for in-process execution. For WebSocket executors, the claim logic on the executor side needs the same semaphore gate.
+**Why table stakes:** Without admission control, an executor accepting unbounded work will OOM or degrade. This is the first line of backpressure defense.
+**Implementation notes:** Executor tracks `activeJobs` count. Before claiming from DB, check `activeJobs < maxConcurrent`. If full, skip the hint and let another executor or a later poll pick it up.
 
-#### F-MT-2: Per-Tenant Quotas
-**What:** Limit the number of schedules, concurrent jobs, or QPS per tenant.
-**Who has it:** Temporal (namespace-level rate limits and concurrency limits). Others do not have tenant-level quotas (single-tenant systems).
-**Complexity:** Medium. Quota definition, enforcement at creation time and at dispatch time, quota tracking (may need counters or periodic aggregation).
-**Dependencies:** F-MT-1 (tenant model), resource policy model.
-**Why table stakes (for Tick Engine):** Without quotas, one tenant can starve all others. This is a fundamental requirement for any multi-tenant system.
+#### F-BP-2: Tenant Concurrent Job Enforcement (Runtime)
+**What:** At job claim time, check that the tenant's current running job count does not exceed `max_concurrent_jobs` from their quota config. If exceeded, leave the job queued.
+**Complexity:** Low-Medium (partially built)
+**Dependencies on v1.0:** `TenantQuotaConfig.MaxConcurrentJobs` and `JobStore.CountRunningForTenant()` already exist. `Dispatcher.Dispatch()` already checks this at line 170-189.
+**Why table stakes:** Without runtime enforcement, tenant quotas are advisory. A burst of occurrences from one tenant could claim all executor capacity.
+**Implementation notes:** Move the tenant concurrency check from the Dispatcher (which runs in-process) to the claim path that runs on the executor side. The check is: `SELECT COUNT(*) FROM jobs WHERE tenant_id = $1 AND state = 'running'`. If count >= quota, skip claim.
+
+#### F-BP-3: Materializer-Level Backpressure (Queue Depth Check)
+**What:** Before materializing a new batch of occurrences, check the current queue depth for the partition/tenant. If the queued job count exceeds a configurable high-water mark, switch the misfire policy to `skip` or `next_only` to prevent queue explosion.
+**Complexity:** Medium
+**Dependencies on v1.0:** Misfire policy application already exists in `scheduler/misfire.go`. Queue depth requires a new query: `SELECT COUNT(*) FROM jobs WHERE partition_id = $1 AND state = 'queued'`.
+**Why table stakes:** Without materializer-level backpressure, a slow consumer causes unbounded queue growth. The materializer keeps creating jobs even when executors cannot keep up. This is the "insurmountable queue backlog" problem described in AWS's builder library.
+**Implementation notes:** Config: `scheduler.backpressure_threshold` (default: 1000 queued jobs per partition). When exceeded, override misfire policy to `skip` for `catch_up` schedules. Log the override as a warning with misfire metrics.
 
 ### Differentiators
 
-#### F-MT-3: Per-Tenant Priority and Scheduling Policies
-**What:** Tenants can have different priority levels that affect job dispatch ordering. Higher-priority tenants get their jobs dispatched first under contention.
-**Who has it:** Temporal has task queue priority (but not tenant-level). Airflow has pool-based resource allocation. No scheduler has true per-tenant priority.
-**Complexity:** Medium-High. Priority-aware dispatch ordering, fair-share scheduling to prevent starvation of low-priority tenants.
-**Dependencies:** F-MT-1, F-MT-2, dispatch queue ordering.
-**Why differentiating:** Enables SLA differentiation between tenants in a shared platform. Not offered by any compared system at the tenant level.
+#### F-BP-4: Per-Tenant Saturation Override
+**What:** When a specific tenant's queue depth exceeds their configured threshold (separate from the global partition threshold), apply tenant-specific backpressure: override misfire policy, throttle materialization rate, or pause the tenant's schedules temporarily.
+**Complexity:** High
+**Dependencies on v1.0:** F-BP-3 (queue depth monitoring), tenant quotas.
+**Why differentiating:** Prevents noisy-neighbor cascading. One tenant falling behind should degrade gracefully for that tenant only, not affect other tenants sharing the same partition. No compared scheduler offers per-tenant backpressure at the materializer level.
+**Implementation notes:** Per-tenant queue depth: `SELECT COUNT(*) FROM jobs WHERE tenant_id = $1 AND state = 'queued'`. Thresholds from tenant config JSONB (add `backpressure_threshold` to quota config). Override actions: (1) switch to `next_only` misfire, (2) reduce materialization batch size for tenant, (3) emit `tenant_backpressure_active` metric.
 
-#### F-MT-4: Tenant-Level Backpressure and Saturation Override
-**What:** When a tenant's queue is saturated, automatically switch to more aggressive misfire policies (skip/next_only) to prevent queue explosion, without affecting other tenants.
-**Who has it:** No compared system has per-tenant backpressure at the scheduler level.
-**Complexity:** High. Requires real-time queue depth monitoring per tenant, threshold configuration, and dynamic misfire policy override.
-**Dependencies:** F-MT-2 (quotas), F-SP-6 (misfire policies), queue depth metrics.
-**Why differentiating:** Prevents noisy-neighbor cascading failures. A tenant that falls behind on processing should degrade gracefully rather than overwhelming the system.
+#### F-BP-5: Backpressure Signaling via WebSocket
+**What:** Executor sends backpressure signals to the scheduler over the WebSocket channel when approaching capacity. The scheduler uses this to reduce hint rate or shift hints to less loaded executors.
+**Complexity:** Medium
+**Dependencies on v1.0:** F-WS-1 (WebSocket connections), F-WS-5 (connection registry).
+**Why differentiating:** Proactive backpressure (executor tells scheduler "I'm busy") is more responsive than reactive backpressure (jobs pile up in DB before anyone notices). Enables the scheduler to make smarter routing decisions in real-time.
+**Implementation notes:** Executor periodically sends `{type: "status", active_jobs: N, max_jobs: M}` over WebSocket. Scheduler updates connection registry. Hint routing prefers executors with `active_jobs / max_jobs < 0.8`.
 
 ### Anti-Features
 
-#### F-MT-X1: Tenant-Level Schema Isolation (Separate Databases/Schemas)
-**What:** Each tenant gets its own database schema or database instance.
-**Who has it:** Some enterprise Airflow deployments use separate instances per team.
-**Why NOT build:** Massively increases operational complexity (schema migrations per tenant, connection pool management, cross-tenant queries for admin). Logical isolation via tenant_id column is sufficient and much simpler.
-
-#### F-MT-X2: Tenant Self-Service Administration UI
-**What:** Web UI where tenants manage their own schedules, view job history, etc.
-**Who has it:** Airflow (web UI), Temporal (web UI).
-**Why NOT build (v1):** Tick Engine is infrastructure, not user-facing. The API is the interface. A UI can be built later by consumers or as a separate project. Building UI in v1 would distract from core engine correctness.
+#### F-BP-X1: Job Preemption (Kill Low-Priority to Run High-Priority)
+**What:** When a high-priority tenant's job needs to run and all executors are full, kill a running low-priority job to make room.
+**Why NOT build:** Preemption introduces extreme complexity (which job to kill, how to safely cancel, compensation logic). The at-least-once delivery guarantee means killed jobs would retry, potentially creating cascading preemption loops. Backpressure through queuing and quota enforcement is sufficient and much simpler.
 
 ---
 
-## 5. Observability
+## 5. Control Plane Commands
 
 ### Table Stakes
 
-#### F-OB-1: Core Metrics (Due Lag, Queue Depth, Error Rates)
-**What:** Expose metrics for: time between scheduled_time and actual execution (due lag), number of jobs in each state, retry/failure rates, lease churn.
-**Who has it:** Temporal (comprehensive SDK and server metrics). Airflow (Statsd/Prometheus metrics for task duration, pool usage, scheduler heartbeat). Quartz has limited JMX metrics. db-scheduler has basic metrics. Celery has Flower monitoring.
-**Complexity:** Low-Medium. Instrument key paths, export via Prometheus-compatible endpoint.
-**Dependencies:** Metrics library (e.g., prometheus/client_golang), instrumentation points in scheduler and executor.
-**Why table stakes:** Without metrics, operators cannot tell if the scheduler is healthy, falling behind, or failing silently. Due lag is the single most important metric for a scheduler.
+#### F-CP-1: Pause/Resume via Push Channel
+**What:** Operator sends a pause command for a tenant, schedule, or partition over the WebSocket control channel. The scheduler stops materializing new occurrences for the target. Resume restarts materialization. Both commands are persisted to DB (schedule_states.state) for durability.
+**Complexity:** Medium
+**Dependencies on v1.0:** Schedule states already support `paused` state with transitions in `domain/schedule_state.go`. The new piece is delivering the command over WebSocket rather than only via REST API.
+**Why table stakes:** Operational control during incidents is non-negotiable. "Stop firing this tenant's schedules NOW" must be fast (push, not poll). The REST API for pause/resume already exists; the push channel makes it real-time.
+**Implementation notes:** Command message: `{type: "command", command: "pause", target_type: "tenant"|"schedule"|"partition", target_id: "...", command_id: "...", ttl: 30}`. Scheduler processes command, persists state change to DB, ACKs over WebSocket. Command is idempotent (re-pause is no-op).
 
-#### F-OB-2: Structured Logging
-**What:** Logs include structured fields (tenant_id, schedule_id, job_id, run_id) for correlation and filtering.
-**Who has it:** All modern systems do this to varying degrees. Temporal has excellent structured logging. Airflow's logging is file-based per task.
-**Complexity:** Low. Use a structured logging library (zerolog, zap for Go) and ensure context propagation.
-**Dependencies:** Context propagation through all code paths.
-**Why table stakes:** Without structured logs, debugging production issues requires grepping through unstructured text. Unacceptable for a distributed system.
-
-#### F-OB-3: Job/Run History Queryable via API
-**What:** API to query past job executions, their status, duration, errors, and retry history.
-**Who has it:** Temporal (full workflow history). Airflow (task instance history). Quartz (limited). db-scheduler (limited). Celery (via result backend).
-**Complexity:** Low-Medium. Query API over jobs and runs tables with filtering by tenant, schedule, status, time range.
-**Dependencies:** Data retention policy (how long to keep history).
-**Why table stakes:** Operators must be able to answer "did this schedule run successfully yesterday?" without access to application logs.
+#### F-CP-2: Drain Command
+**What:** Signal an executor to stop claiming new jobs, finish in-flight work, and report when idle. Used for graceful shutdown during deployments or maintenance.
+**Complexity:** Medium
+**Dependencies on v1.0:** `Dispatcher.Stop()` already cancels active jobs and waits. Drain is a softer version: stop claiming, but let active jobs finish.
+**Why table stakes:** Without drain, deployments require kill-and-recover. Drain enables zero-downtime rolling deployments. Every production system needs this.
+**Implementation notes:** Command: `{type: "command", command: "drain", executor_id: "..."}`. Executor sets `draining = true`, stops pulling hints, waits for `activeJobs` to reach 0, then sends `{type: "drained"}`. Scheduler removes executor from hint routing.
 
 ### Differentiators
 
-#### F-OB-4: End-to-End Trace Chain (Schedule -> Occurrence -> Job -> Run)
-**What:** Distributed trace that follows a schedule firing through occurrence materialization, job creation, dispatch, and execution with a single trace/span ID.
-**Who has it:** Temporal (workflow execution history provides this implicitly). Airflow has limited tracing (task instance logs, not distributed traces). No other system provides end-to-end distributed tracing.
-**Complexity:** Medium-High. Requires OpenTelemetry integration, span propagation across service boundaries (manager -> scheduler -> executor), and context injection into WebSocket messages.
-**Dependencies:** OpenTelemetry SDK, trace context propagation, span creation at each stage.
-**Why differentiating:** When a job fires late or fails, operators need to trace back to whether the issue was in materialization, dispatch, or execution. Full chain tracing is rare in schedulers.
+#### F-CP-3: Rebalance Command
+**What:** Operator triggers a partition rebalance across the cluster. The scheduler computes a new partition assignment, drains affected partitions on old owners, and transfers ownership to new owners.
+**Complexity:** High
+**Dependencies on v1.0:** Raft membership already provides cluster topology. Partition assignment logic exists in `partition/assign.go`. Currently rebalance happens passively via lease TTL expiry. This adds an explicit, immediate rebalance path.
+**Why differentiating:** Passive rebalancing (wait for lease expiry) can take minutes. Explicit rebalance enables immediate response to topology changes: new node joins, overloaded node needs relief, or operator wants to move work.
+**Implementation notes:** (1) Compute new assignment via consistent hashing. (2) For each partition that moved: send drain command to old owner. (3) Old owner completes drain, releases lease. (4) New owner acquires lease, rebuilds wheel (F-TW-4). Use Raft to coordinate the rebalance plan atomically.
 
-#### F-OB-5: Audit Log for Schedule Changes and Manual Interventions
-**What:** Immutable log of who changed what schedule definition, when, and what the before/after state was. Also logs manual interventions (pause, resume, cancel, replay).
-**Who has it:** Temporal (event history captures all changes). Airflow (limited audit log in 2.x). No other system has built-in audit logging.
-**Complexity:** Medium. Append-only audit table, capture before/after state on mutations, include actor identity.
-**Dependencies:** Authentication context (who), change capture hooks on schedule mutations.
-**Why differentiating:** Critical for compliance and incident investigation. Most schedulers require external audit solutions. Built-in audit logging is a meaningful operational advantage.
+#### F-CP-4: Throttle Command
+**What:** Temporarily adjust a tenant's or executor's concurrency limits via push command. Overrides the configured quota until explicitly reset or TTL expires.
+**Complexity:** Medium
+**Dependencies on v1.0:** Tenant quotas exist. This adds a temporary override layer.
+**Why differentiating:** Enables real-time incident response: "Tenant X is causing problems, throttle them to 10 concurrent jobs for the next hour." Without this, operators must update the tenant config via API and remember to revert it.
+**Implementation notes:** In-memory override map: `map[tenantID]ThrottleOverride{maxConcurrent, expiresAt}`. Checked before configured quotas. Periodically sweep expired overrides. Persist to DB for durability across restarts (optional -- TTL means overrides are short-lived).
 
-#### F-OB-6: Misfire Count and Backpressure Metrics
-**What:** Metrics specifically tracking misfire occurrences (by policy type), backpressure events, quota exhaustion events, and saturation overrides.
-**Who has it:** No compared system provides granular misfire metrics. Airflow tracks SLA misses but not misfire policy application.
-**Complexity:** Low. Counter increments at misfire policy application points.
-**Dependencies:** F-SP-6 (misfire policies), F-MT-4 (backpressure), metrics infrastructure.
-**Why differentiating:** Unique to systems with rich misfire handling. Lets operators see how often the system is compensating for overload.
+#### F-CP-5: Command Idempotency and Safety
+**What:** Every control plane command carries a `command_id` (ULID), `version` (for CAS), and `ttl` (seconds). Commands are idempotent (same command_id = no-op on replay). Expired commands are rejected.
+**Complexity:** Low-Medium
+**Dependencies on v1.0:** New. Command ID tracking table or in-memory set with TTL.
+**Why differentiating:** Without idempotency, network retries can cause double-drain, double-pause, or stale commands executing after conditions have changed. Safety is critical for control plane operations.
+**Implementation notes:** In-memory `map[commandID]time.Time` with TTL sweep. On command receipt: check if command_id seen, check if TTL expired, check version matches current state. Process or reject with reason.
 
 ### Anti-Features
 
-#### F-OB-X1: Built-In Dashboarding UI
-**What:** Embedded web dashboard for viewing metrics, job status, and logs.
-**Who has it:** Airflow (web UI), Temporal (web UI), Celery (Flower).
-**Why NOT build:** Standard practice is to export metrics to Prometheus/Grafana and logs to ELK/Loki. Building a custom dashboard is high effort, low differentiation, and quickly becomes stale. Export data; let operators use their existing observability stack.
-
-#### F-OB-X2: Log Aggregation / Storage
-**What:** Scheduler stores and indexes application logs from task execution.
-**Who has it:** Airflow (stores task logs, often in S3/GCS).
-**Why NOT build:** Log storage is an infrastructure concern. Executors should emit logs to their own logging infrastructure. The scheduler should not be a log aggregator.
+#### F-CP-X1: Automated Scaling Decisions
+**What:** System automatically adds/removes nodes based on load metrics.
+**Why NOT build:** Autoscaling is an infrastructure concern (Kubernetes HPA, cloud auto-scaling groups). The control plane should expose metrics and accept commands, but not make scaling decisions. Mixing scheduling logic with infrastructure scaling creates coupling and split-brain risks.
 
 ---
 
-## 6. Failure Handling
+## 6. Observability Metrics
 
 ### Table Stakes
 
-#### F-FH-1: Automatic Retry on Failure
-**What:** Jobs that fail are automatically retried up to a configured limit with backoff.
-**Who has it:** All five systems support retries in some form. Temporal has the most sophisticated retry policies. Airflow has per-task retries. Celery has task retry. Quartz has misfire-based retry. db-scheduler has retry on dead execution.
-**Complexity:** Medium. Job state machine (failed -> queued for retry), backoff computation, attempt tracking.
-**Dependencies:** Job state machine, retry policy configuration, backoff algorithm.
-**Why table stakes:** Transient failures (network blips, temporary DB issues, upstream service unavailability) are the norm. Without automatic retry, every failure requires manual intervention.
+#### F-OBS-1: Due Lag Metric
+**What:** Histogram measuring the time between a job's `scheduled_time` and when it actually started executing. This is the single most important metric for a scheduler -- it answers "how late are we?"
+**Complexity:** Low
+**Dependencies on v1.0:** `job.ScheduledTime` and `run.StartedAt` already exist. Metric is computed at run creation time.
+**Why table stakes:** Without due lag, operators cannot tell if the scheduler is falling behind. A growing due lag indicates capacity problems, materializer bottlenecks, or partition imbalance.
+**Implementation notes:** Prometheus histogram: `tick_engine_due_lag_seconds{tenant_id, schedule_type}`. Computed as `run.StartedAt - job.ScheduledTime`. Use histogram buckets: 0.1, 0.5, 1, 2, 5, 10, 30, 60, 300s.
 
-#### F-FH-2: Lease-Based Failure Detection
-**What:** Workers hold time-limited leases on jobs/partitions. If the lease expires without renewal, the work is assumed failed and can be reassigned.
-**Who has it:** Temporal (task queue timeout), db-scheduler (heartbeat-based dead execution detection), Quartz (cluster-level recovery based on lock timeout). Airflow uses different mechanisms per executor.
-**Complexity:** Medium. Lease table, renewal loop, expiry detection, safe reassignment.
-**Dependencies:** Lease model, heartbeat from workers, fencing tokens to prevent split-brain.
-**Why table stakes:** Without failure detection, a crashed worker's jobs are stuck forever. Leases are the standard mechanism for distributed systems.
+#### F-OBS-2: Job Latency Metric
+**What:** Histogram measuring end-to-end job execution duration (from claim to completion/failure).
+**Complexity:** Low
+**Dependencies on v1.0:** `run.StartedAt` and `run.EndedAt` already tracked.
+**Why table stakes:** Answers "how long do jobs take?" Needed for capacity planning and SLA monitoring.
+**Implementation notes:** Prometheus histogram: `tick_engine_job_duration_seconds{tenant_id, handler_ref, status}`. Labels include status (succeeded/failed/timed_out) for error-rate derivation.
 
-#### F-FH-3: Node Loss Recovery
-**What:** When a scheduler node or executor dies, its work is detected and redistributed to surviving nodes without data loss.
-**Who has it:** All distributed systems handle this. Temporal and Airflow handle it well. Quartz and db-scheduler rely on DB-level lock expiry.
-**Complexity:** High. Involves lease expiry detection, partition reassignment, time wheel rebuild, and in-flight job reconciliation.
-**Dependencies:** Lease infrastructure, partition ownership model, reconciliation logic.
-**Why table stakes:** Node failures are routine in production. The system must self-heal without operator intervention.
+#### F-OBS-3: Retry Rate Metric
+**What:** Counter tracking retry events by tenant and handler. Enables computing retry rate as retries / total_attempts.
+**Complexity:** Low
+**Dependencies on v1.0:** `handleRetry` in `dispatcher.go` is the instrumentation point.
+**Why table stakes:** High retry rates indicate flaky handlers, upstream instability, or misconfigured timeouts. Must be visible for operational health.
+**Implementation notes:** Prometheus counter: `tick_engine_job_retries_total{tenant_id, handler_ref, result_code}`. Increment in `handleRetry`.
+
+#### F-OBS-4: Misfire Count Metric
+**What:** Counter tracking misfire policy applications by type (skip, fire_now, catch_up, next_only, clamp).
+**Complexity:** Low
+**Dependencies on v1.0:** `logMisfireDecision` in `materializer.go` is the instrumentation point.
+**Why table stakes:** Misfires indicate the scheduler was late or overloaded. Tracking by policy type shows how the system is compensating.
+**Implementation notes:** Prometheus counter: `tick_engine_misfires_total{tenant_id, policy, action}`. Increment in `logMisfireDecision`.
+
+#### F-OBS-5: Lease Churn Metric
+**What:** Counter tracking partition lease acquisitions, releases, and expirations. High churn indicates instability (nodes flapping, network issues, aggressive TTLs).
+**Complexity:** Low
+**Dependencies on v1.0:** `partition/lease_store.go` is the instrumentation point.
+**Why table stakes:** Lease churn directly impacts correctness (each ownership change triggers a wheel rebuild) and availability (during handoff, the partition is briefly unserved).
+**Implementation notes:** Prometheus counters: `tick_engine_lease_acquisitions_total{partition_id}`, `tick_engine_lease_releases_total`, `tick_engine_lease_expirations_total`.
 
 ### Differentiators
 
-#### F-FH-4: Fencing Tokens for Split-Brain Prevention
-**What:** Every lease includes a monotonically increasing fencing token. State transitions require presenting the correct fencing token, preventing a slow/partitioned node from making stale updates after its lease has been taken over.
-**Who has it:** Temporal uses shard-level range IDs. No other compared system uses explicit fencing tokens.
-**Complexity:** Medium. Monotonic token generation, token validation on every state-mutating DB operation, compare-and-swap semantics.
-**Dependencies:** Lease model, token generation, CAS on state transitions.
-**Why differentiating:** Most schedulers (Quartz, db-scheduler) rely on optimistic locking or row-level locks, which can still allow stale writes under network partitions. Fencing tokens are a stronger correctness guarantee.
+#### F-OBS-6: Backpressure Event Metric
+**What:** Counter tracking when backpressure is applied: materializer throttled, tenant saturated, executor at capacity.
+**Complexity:** Low
+**Dependencies on v1.0:** F-BP-3, F-BP-4 (backpressure features).
+**Why differentiating:** No compared scheduler exposes granular backpressure metrics. Lets operators see how often and where the system is protecting itself.
+**Implementation notes:** Prometheus counter: `tick_engine_backpressure_events_total{level, tenant_id}` where level is `executor`, `tenant`, or `partition`.
 
-#### F-FH-5: Configurable Failure Policies (Retry, Fail-Fast, Dead-Letter)
-**What:** Per-task configurable failure behavior: retry with backoff (default), fail-fast (no retry, immediately mark failed), or dead-letter (move to DLQ after N retries).
-**Who has it:** Temporal has configurable retry policies including non-retryable error types. Airflow has retries but no fail-fast or DLQ. Others have limited configurability.
-**Complexity:** Medium. Policy model, integration with job state machine, DLQ infrastructure.
-**Dependencies:** F-FH-1 (retry), F-EM-7 (dead-letter queue), job state machine.
-**Why differentiating:** Different tasks have different failure semantics. An idempotent notification can retry aggressively; a financial transaction should fail-fast and alert. Per-task policies are rare.
+#### F-OBS-7: Prometheus /metrics Endpoint
+**What:** HTTP endpoint exposing all metrics in Prometheus exposition format for scraping.
+**Complexity:** Low
+**Dependencies on v1.0:** `api/server.go` already has chi router. Add `promhttp.Handler()` at `/metrics`.
+**Why differentiating:** Standard approach but still requires explicit implementation. Per PROJECT.md: "Export to Prometheus/Grafana" (no built-in dashboard).
+**Implementation notes:** `prometheus/client_golang` library. Register all metrics at init. Expose via `promhttp.Handler()`. Avoid unbounded label cardinality (no job_id or run_id as labels).
 
-#### F-FH-6: Partition Rebalance with Reconciliation
-**What:** When partitions move between scheduler nodes (due to scaling or failure), the new owner rebuilds its time wheel from DB state and reconciles in-flight jobs.
-**Who has it:** Temporal does this internally. No other compared system has explicit partition rebalance with reconciliation (they use simpler competing-consumer models).
-**Complexity:** High. Rebuild memory wheel from DB buckets, identify in-flight jobs for the partition, reconcile lease states, apply misfire policies for anything that became overdue during the transition.
-**Dependencies:** Partition model, lease infrastructure, time wheel rebuild, misfire policy application.
-**Why differentiating:** Clean partition handoff with reconciliation is much better than the "hope nothing was in-flight" approach of simpler systems. Enables true horizontal scaling without correctness gaps.
-
-#### F-FH-7: Graceful Drain for Maintenance
-**What:** Signal a node to stop accepting new work and finish in-flight tasks before shutting down. Control plane command over the push channel.
-**Who has it:** Temporal (worker drain). Airflow (celery worker --pool-shutdown). Limited in Quartz and db-scheduler.
-**Complexity:** Medium. Drain command via push channel, stop lease renewal, wait for in-flight completion, signal ready for shutdown.
-**Dependencies:** Push command infrastructure, lease model, graceful shutdown hooks.
-**Why differentiating:** Most schedulers require kill-and-recover rather than graceful drain. Drain support enables zero-downtime deployments and maintenance windows without job loss.
+#### F-OBS-8: Queue Depth Gauge
+**What:** Gauge showing current number of jobs in each state (queued, running, blocked) per partition and tenant.
+**Complexity:** Low-Medium
+**Dependencies on v1.0:** Periodic query against jobs table, or maintain in-memory counters updated on state transitions.
+**Why differentiating:** Real-time visibility into work distribution. Combined with due lag, enables detecting imbalanced partitions or stuck tenants.
+**Implementation notes:** Prometheus gauge: `tick_engine_jobs_active{tenant_id, partition_id, state}`. Update on state transitions in the job repository layer. Periodically reconcile with DB to prevent drift.
 
 ### Anti-Features
 
-#### F-FH-X1: Automatic Rollback / Compensation
-**What:** On failure, automatically execute compensating actions to undo partial effects (saga pattern).
-**Who has it:** Temporal (saga pattern support via workflows).
-**Why NOT build:** This is workflow orchestration, not scheduling. Compensating transactions require application-specific logic that the scheduler cannot generalize. Leave this to application handlers or a dedicated workflow engine.
+#### F-OBS-X1: Built-In Dashboard UI
+**What:** Embedded Grafana-like dashboard in the scheduler process.
+**Why NOT build:** Per PROJECT.md out-of-scope. Export to Prometheus/Grafana. Building a dashboard is high effort, low differentiation, and becomes stale quickly.
 
-#### F-FH-X2: Circuit Breaker at Scheduler Level
-**What:** Automatically stop dispatching jobs to a handler/endpoint that is consistently failing.
-**Who has it:** Some service mesh / API gateway implementations. Not built into any of the compared schedulers.
-**Why NOT build (v1):** Circuit breaking is better implemented at the executor or infrastructure level (service mesh, load balancer). The scheduler should continue dispatching; the executor or handler should manage upstream circuit state. Adding circuit breaking to the scheduler couples it too tightly to execution concerns.
+#### F-OBS-X2: Distributed Tracing (OpenTelemetry) in v1.1
+**What:** Full end-to-end distributed traces with span propagation across WebSocket boundaries.
+**Why defer (not anti-feature):** Valuable but high complexity. Requires OpenTelemetry SDK, span propagation through WebSocket messages, trace context injection/extraction. Better suited for v1.2 after the runtime engine is stable. v1.1 should focus on metrics and structured logging.
 
 ---
 
-## Feature Dependency Graph
+## 7. Structured Logging with Correlation Fields
+
+### Table Stakes
+
+#### F-LOG-1: Correlation Fields on All Log Lines
+**What:** Every log line includes `tenant_id`, `schedule_id`, `job_id`, and `run_id` (when available) as structured fields. Enables filtering all logs for a specific job or tenant.
+**Complexity:** Low
+**Dependencies on v1.0:** Already using `slog` throughout the codebase. Many log lines already include some of these fields (e.g., `"job_id", jobID` in dispatcher.go). Need systematic enforcement.
+**Why table stakes:** Without consistent correlation fields, debugging production issues requires grepping for unstructured strings. With them, `job_id=01ABCDEF` instantly shows the full lifecycle.
+**Implementation notes:** Create a `logging.WithCorrelation(ctx, tenantID, scheduleID, jobID, runID)` helper that returns a logger with all fields pre-attached. Pass this logger through the call chain. Go's `slog` supports `slog.With()` for adding persistent attributes.
+
+#### F-LOG-2: JSON Output in Production
+**What:** Logs emitted as JSON in production for machine parsing. Human-readable text format in development.
+**Complexity:** Low
+**Dependencies on v1.0:** Already using `slog`. Switch handler based on environment.
+**Why table stakes:** JSON logs are required for any log aggregation pipeline (ELK, Loki, Datadog). Text logs are unstructured and unparseable at scale.
+**Implementation notes:** `slog.NewJSONHandler(os.Stdout, opts)` for production. `slog.NewTextHandler(os.Stdout, opts)` for development. Configure via `logging.format` in config.toml.
+
+#### F-LOG-3: Request ID / Trace ID Propagation
+**What:** Every API request gets a request_id (already exists in `middleware/request_id.go`). This ID propagates through the materializer, dispatcher, and WebSocket channels so that the full chain from API call to job execution is traceable.
+**Complexity:** Medium
+**Dependencies on v1.0:** `middleware/request_id.go` already generates request IDs. Need to propagate through context into the scheduler/dispatcher layers and into WebSocket messages.
+**Why table stakes:** The request ID middleware exists but currently only covers the API layer. For v1.1 with WebSocket dispatch, the correlation must extend across the WebSocket boundary into executor-side logging.
+**Implementation notes:** Include `request_id` in WebSocket hint messages. Executor extracts it and attaches to its logger context. For occurrences created by the tick loop (not an API request), generate a `tick_id` per tick cycle as the correlation root.
+
+### Anti-Features
+
+#### F-LOG-X1: Log Storage/Aggregation in the Scheduler
+**What:** Scheduler stores executor-side logs.
+**Why NOT build:** Log aggregation is an infrastructure concern. Executors emit logs to their own pipelines. The scheduler should not be a log collector.
+
+---
+
+## 8. Job/Run History API
+
+### Table Stakes
+
+#### F-HIST-1: List Jobs with Filtering
+**What:** REST API endpoint `GET /tenants/{tenant_id}/jobs` with query parameters for filtering by schedule_id, state, handler_ref, and time range (created_after, created_before).
+**Complexity:** Low-Medium
+**Dependencies on v1.0:** `repository/job.go` already has job queries. Need a new list endpoint with filter parameters. `api/response/pagination.go` already has pagination envelope.
+**Why table stakes:** Operators must answer "what jobs ran for this schedule in the last 24 hours?" This is the most basic operational query.
+**Implementation notes:** Cursor-based pagination using job_id (ULID, naturally sortable by time). Default page size 50, max 200. Filters applied as WHERE clauses with parameterized queries. Index: `(tenant_id, schedule_id, created_at)`.
+
+#### F-HIST-2: List Runs with Filtering
+**What:** REST API endpoint `GET /tenants/{tenant_id}/jobs/{job_id}/runs` returning all execution attempts for a job, plus `GET /tenants/{tenant_id}/runs` for cross-job run listing with filtering by state, time range, result_code.
+**Complexity:** Low-Medium
+**Dependencies on v1.0:** `repository/run.go` has `ListByJobID`. Need broader query capabilities.
+**Why table stakes:** "How many times did this job retry? What were the errors?" is fundamental debugging information.
+**Implementation notes:** Cursor-based pagination on run_id. Include duration (ended_at - started_at) as a computed field in the response. Filters: state, result_code, time range.
+
+#### F-HIST-3: Job Detail with Full Run History
+**What:** `GET /tenants/{tenant_id}/jobs/{job_id}` returns the job with its full run history (all attempts), current state, and dead-letter entry if applicable.
+**Complexity:** Low
+**Dependencies on v1.0:** `RunStore.ListByJobID` and `DeadLetterStore` already exist. Just need a composite endpoint.
+**Why table stakes:** Single-request view of a job's full lifecycle. Operators should not need multiple API calls to understand what happened to a job.
+**Implementation notes:** Join query or two queries: job + its runs. Include dead_letter entry if job state is `dead_lettered`. Response includes `attempts_count`, `last_error`, `total_duration`.
+
+### Differentiators
+
+#### F-HIST-4: Schedule Execution Summary
+**What:** `GET /tenants/{tenant_id}/schedules/{schedule_id}/summary` returning aggregate stats: total jobs, success rate, average duration, retry rate, last N executions. Useful for dashboard widgets.
+**Complexity:** Medium
+**Dependencies on v1.0:** Aggregation queries over jobs and runs tables.
+**Why differentiating:** Most schedulers require users to compute aggregates themselves. A pre-computed summary endpoint reduces client complexity and enables at-a-glance health checks per schedule.
+**Implementation notes:** Can be computed on-demand (aggregate query) for small datasets or pre-computed/cached for large ones. Start with on-demand; add caching if performance requires it.
+
+### Anti-Features
+
+#### F-HIST-X1: Full-Text Search Over Job Payloads
+**What:** Search job history by payload content.
+**Why NOT build:** Payloads are opaque JSON. Full-text search requires indexing arbitrary JSON, which is expensive and encourages coupling between the scheduler and application data. Filter by structured fields (schedule_id, handler_ref, state, time) instead.
+
+---
+
+## 9. Data Retention with TTL
+
+### Table Stakes
+
+#### F-RET-1: TTL for Completed Jobs and Runs
+**What:** Configurable retention period for terminal-state jobs (succeeded, failed, dead_lettered, cancelled, timed_out) and their associated runs. Default: 30 days. After TTL, rows are deleted.
+**Complexity:** Medium
+**Dependencies on v1.0:** `jobs` and `runs` tables already exist. Need a cleanup mechanism.
+**Why table stakes:** Without retention, these tables grow unboundedly. At ~1000 QPS, that is ~86M jobs/day. Storage costs and query performance degrade rapidly.
+**Implementation notes:** Two approaches considered:
+
+**Approach 1 -- Scheduled DELETE (simpler, recommended for v1.1):**
+Background goroutine runs hourly: `DELETE FROM runs WHERE state IN ('completed','aborted','timed_out') AND created_at < now() - interval '$1 days' LIMIT 10000`. Batch deletes to avoid long-running transactions. Repeat until no rows affected. Same for jobs table (delete jobs only after their runs are deleted).
+
+**Approach 2 -- Table partitioning with pg_partman (better at scale, consider for v1.2):**
+Partition jobs and runs by `created_at` (daily or weekly partitions). Drop old partitions instead of deleting rows. Instant, no bloat, no vacuum. But requires schema migration and pg_partman extension. Defer to v1.2 when data volumes justify the operational complexity.
+
+#### F-RET-2: Dead-Letter Archival
+**What:** Dead-letter entries have a separate, longer retention period (default: 90 days) since they contain debugging information that operators may need weeks after the event.
+**Complexity:** Low
+**Dependencies on v1.0:** `dead_letters` table exists. `DispatcherConfig.DeadLetterRetentionDays` already defaults to 30.
+**Why table stakes:** Dead letters are the last line of defense for debugging. Deleting them too early loses critical incident data. But keeping them forever wastes storage.
+**Implementation notes:** Same scheduled DELETE approach as F-RET-1 but with a longer TTL. Configurable: `retention.dead_letter_days` in config.toml.
+
+#### F-RET-3: Audit Log Retention
+**What:** Audit log entries retained for a configurable period (default: 365 days). Separate from job/run retention because audit logs serve compliance purposes.
+**Complexity:** Low
+**Dependencies on v1.0:** Audit log table exists via `repository/audit.go`.
+**Why table stakes:** Audit logs grow linearly with schedule mutations. Even though mutation rate is much lower than job creation rate, long retention (1 year) means the table still grows meaningfully.
+**Implementation notes:** Same scheduled DELETE pattern. Separate config: `retention.audit_log_days`. Consider: for compliance, some organizations may want "never delete." Support `retention.audit_log_days = 0` meaning "retain forever."
+
+### Differentiators
+
+#### F-RET-4: Configurable Per-Tenant Retention
+**What:** Tenants can have different retention periods via their config JSONB. Premium tenants might want 90-day job history; free tenants get 7 days.
+**Complexity:** Medium
+**Dependencies on v1.0:** Tenant config JSONB already supports extensible fields.
+**Why differentiating:** No compared scheduler offers per-tenant retention differentiation. Enables storage cost optimization and SLA differentiation.
+**Implementation notes:** Add `retention_days` to `TenantQuotaConfig`. Cleanup query: `DELETE FROM jobs WHERE tenant_id = $1 AND state IN (...) AND created_at < now() - interval '$2 days'`. Run per-tenant cleanup in the background goroutine.
+
+### Anti-Features
+
+#### F-RET-X1: Archival to External Storage (S3/GCS)
+**What:** Move old data to object storage instead of deleting.
+**Why NOT build (v1.1):** Adds infrastructure dependency and query complexity (need to search across hot/cold tiers). If needed, can be implemented by users who export data before it hits TTL. Delete is simpler and sufficient for most use cases.
+
+---
+
+## Feature Dependencies (v1.1 Only)
 
 ```
-F-SP-1 (Cron) -----> F-SP-4 (Timezone)
-F-SP-2 (One-Time) --> F-SP-5 (Lifecycle)
-F-SP-3 (Interval) --> F-SP-5 (Lifecycle)
-F-SP-1/2/3 ---------> F-SP-6 (Misfire Policies)
-F-SP-6 -------------> F-MT-4 (Tenant Backpressure)
+Time Wheel:
+  F-TW-1 (Memory Wheel) --> F-TW-3 (Promotion)
+  F-TW-2 (DB Buckets) ----> F-TW-3 (Promotion)
+  F-TW-3 (Promotion) -----> F-TW-4 (Reconcile on Rebalance)
+  F-TW-5 (Tunable Window) - standalone config
 
-F-EM-1 (At-Least-Once) --> F-FH-2 (Lease Detection)
-F-EM-2 (Distributed) ----> F-EM-8 (Partition Scaling)
-F-EM-3 (Retry) ----------> F-EM-7 (Dead-Letter Queue)
-F-EM-3 (Retry) ----------> F-FH-5 (Failure Policies)
-F-EM-5 (Push/Pull) ------> F-FH-7 (Graceful Drain)
+WebSocket Dispatch:
+  F-WS-1 (Connections) ---> F-WS-2 (Push Hints)
+  F-WS-1 (Connections) ---> F-WS-3 (Pull Claim)
+  F-WS-1 (Connections) ---> F-WS-4 (Reconnect/Fallback)
+  F-WS-2 + F-WS-3 --------> F-WS-5 (Connection Registry)
 
-F-DH-1 (Basic DAG) ------> F-DH-2 (Resolution Modes)
-F-DH-1 (Basic DAG) ------> F-DH-3 (Dependency Timeout)
-F-DH-1 (Basic DAG) ------> F-DH-4 (Cross-Schedule Deps)
+DAG Resolution:
+  F-DAG-1 (State Tracking) -> F-DAG-2 (Propagation)
+  F-DAG-2 ----------------> F-DAG-3 (All Gate)
+  F-DAG-2 ----------------> F-DAG-4 (Any Gate)
+  F-DAG-2 ----------------> F-DAG-5 (Threshold Gate)
+  F-DAG-1 ----------------> F-DAG-6 (Timeout)
 
-F-MT-1 (Isolation) -------> F-MT-2 (Quotas)
-F-MT-2 (Quotas) ----------> F-MT-3 (Priority)
-F-MT-2 (Quotas) ----------> F-MT-4 (Backpressure)
+Backpressure:
+  F-BP-1 (Executor Admission) - standalone (extend v1.0)
+  F-BP-2 (Tenant Enforcement) - standalone (extend v1.0)
+  F-BP-3 (Materializer BP) ---> F-BP-4 (Per-Tenant Override)
+  F-WS-1 + F-WS-5 -----------> F-BP-5 (BP Signaling)
 
-F-FH-2 (Lease) -----------> F-FH-4 (Fencing Tokens)
-F-FH-3 (Node Recovery) ---> F-FH-6 (Partition Reconciliation)
+Control Plane:
+  F-WS-1 (Connections) -------> F-CP-1 (Pause/Resume)
+  F-WS-1 (Connections) -------> F-CP-2 (Drain)
+  F-CP-2 + F-TW-4 ------------> F-CP-3 (Rebalance)
+  F-WS-1 + Tenant Quotas -----> F-CP-4 (Throttle)
+  All commands ----------------> F-CP-5 (Idempotency)
 
-F-OB-1 (Metrics) ---------> F-OB-6 (Misfire Metrics)
-F-OB-2 (Logging) ---------> F-OB-4 (Trace Chain)
+Observability:
+  All features ----------------> F-OBS-1 through F-OBS-8 (metrics at each instrumentation point)
+
+History API:
+  Jobs/Runs tables ------------> F-HIST-1, F-HIST-2, F-HIST-3
+  Aggregation -----------------> F-HIST-4
+
+Retention:
+  F-HIST-1 (Job listing) -----> F-RET-1 (TTL, ensures old data is cleaned)
+  Dead letters ----------------> F-RET-2
+  Audit log -------------------> F-RET-3
 ```
 
 ---
 
-## Implementation Priority Guidance
+## Cross-Feature Dependencies on Time Wheel
 
-### Phase 1: Foundation (Must Ship)
-All table stakes features. Without these, the system is not viable:
-- F-SP-1, F-SP-2, F-SP-3, F-SP-4, F-SP-5 (scheduling primitives)
-- F-EM-1, F-EM-2, F-EM-3, F-EM-4 (execution fundamentals)
-- F-DH-1 (basic dependencies -- core to Tick Engine's value prop)
-- F-MT-1, F-MT-2 (multi-tenancy -- core design goal)
-- F-OB-1, F-OB-2, F-OB-3 (observability basics)
-- F-FH-1, F-FH-2, F-FH-3 (failure handling basics)
+The time wheel is the foundational change. Most other v1.1 features either:
+1. **Replace** parts of the current materializer loop (WebSocket dispatch replaces direct Dispatch call)
+2. **Extend** the materialization path (DAG resolution adds a gating step, backpressure adds a throttle step)
+3. **Observe** the runtime (metrics, logging, history)
+4. **Control** the runtime (control plane commands)
 
-### Phase 2: Differentiation (Competitive Advantage)
-Features that make Tick Engine better than alternatives:
-- F-SP-6 (misfire policies -- 5 strategies with grace windows)
-- F-EM-5 (push-hint/pull-claim -- unique dispatch pattern)
-- F-EM-6 (idempotency keys -- framework-level exactly-once)
-- F-EM-7 (dead-letter queue -- operational necessity)
-- F-EM-8 (partition-based scaling -- clean horizontal growth)
-- F-DH-2 (all/any/threshold -- flexible dependency resolution)
-- F-FH-4 (fencing tokens -- strong correctness)
-- F-FH-5 (configurable failure policies)
-- F-FH-6 (partition reconciliation)
-- F-OB-4 (end-to-end trace chain)
-- F-OB-5 (audit log)
-
-### Phase 3: Polish (Operational Excellence)
-Features that make Tick Engine pleasant to operate at scale:
-- F-SP-7 (dynamic schedule creation -- already natural for API-driven design)
-- F-MT-3 (per-tenant priority)
-- F-MT-4 (tenant-level backpressure)
-- F-DH-3 (dependency timeouts)
-- F-DH-4 (cross-schedule dependencies)
-- F-FH-7 (graceful drain)
-- F-OB-6 (misfire/backpressure metrics)
+This means **Time Wheel and WebSocket must be built first**. Everything else layers on top.
 
 ---
 
-## Key Insights for Tick Engine
+## MVP Recommendation for v1.1
 
-1. **The gap Tick Engine fills:** No existing system combines a lightweight DB-backed scheduler (like db-scheduler) with DAG dependencies (like Airflow) and multi-tenancy (like Temporal namespaces) without becoming a full workflow engine. Tick Engine lives in this gap.
+### Must-Have (ship or the milestone is incomplete):
+1. **F-TW-1 through F-TW-4** -- Two-tier time wheel with promotion and reconciliation
+2. **F-WS-1 through F-WS-4** -- WebSocket dispatch with push-hint/pull-claim and fallback
+3. **F-DAG-1 through F-DAG-3** -- Runtime dependency resolution with "all" gate
+4. **F-BP-1 through F-BP-3** -- Backpressure at executor, tenant, and materializer levels
+5. **F-CP-1, F-CP-2** -- Pause/resume and drain commands
+6. **F-OBS-1 through F-OBS-5, F-OBS-7** -- Core metrics with Prometheus endpoint
+7. **F-LOG-1 through F-LOG-3** -- Structured logging with correlation
+8. **F-HIST-1 through F-HIST-3** -- Job/run history with filtering
+9. **F-RET-1 through F-RET-3** -- TTL retention for jobs, dead letters, audit logs
 
-2. **Misfire handling is an underserved area.** Quartz's misfire policies are notoriously confusing. Airflow's boolean catchup flag is insufficient. Temporal sidesteps the problem with durable execution. Tick Engine's five-policy model with grace windows and backpressure integration is genuinely novel.
+### Should-Have (ship if time permits, high value):
+- **F-DAG-4, F-DAG-5** -- Any/threshold gates
+- **F-DAG-6** -- Dependency timeouts
+- **F-CP-3** -- Rebalance command
+- **F-CP-5** -- Command idempotency
+- **F-WS-5** -- Connection registry with health tracking
+- **F-OBS-6, F-OBS-8** -- Backpressure metrics and queue depth gauge
 
-3. **Push-hint/pull-claim is architecturally unique.** No compared system uses this exact pattern. It offers better latency than pure polling without sacrificing the correctness guarantees of DB-authoritative dispatch.
-
-4. **Multi-tenancy from v1 is the right call.** Retrofitting tenant isolation is notoriously difficult. Temporal and Airflow both struggled with this. Building it from the start avoids the most painful refactoring.
-
-5. **The biggest risk is scope creep toward workflow orchestration.** Temporal and Airflow are gravitational attractors. The anti-features list (durable execution, data passing, dynamic DAGs, compensation) must be enforced as hard boundaries.
+### Defer to v1.2:
+- **F-TW-5** -- Tunable promotion window (use fixed default for now)
+- **F-BP-4, F-BP-5** -- Per-tenant saturation override and WS backpressure signaling
+- **F-CP-4** -- Throttle command
+- **F-HIST-4** -- Schedule execution summary
+- **F-RET-4** -- Per-tenant retention
+- **F-OBS-X2** -- Distributed tracing (OpenTelemetry)
+- Table partitioning with pg_partman for retention
 
 ---
 
-*Research completed: 2026-02-21*
+## Sources
+
+- [taskwheel: Hierarchical Timing Wheel for Go](https://github.com/ankur-anand/taskwheel)
+- [RussellLuo/timingwheel: Golang Hierarchical Timing Wheels](https://github.com/RussellLuo/timingwheel)
+- [Hashed and Hierarchical Timing Wheels (Varghese & Lauck)](https://www.cs.columbia.edu/~nahum/w6998/papers/sosp87-timing-wheels.pdf)
+- [Ratas: A Hierarchical Timer Wheel](https://www.snellman.net/blog/archive/2016-07-27-ratas-hierarchical-timer-wheel/)
+- [In-Depth Analysis of the Timing Wheel Scheduling Algorithm](https://www.oreateai.com/blog/indepth-analysis-of-the-timing-wheel-scheduling-algorithm/d038d1a90b316327501cb38428f066a9)
+- [coder/websocket: Minimal and Idiomatic WebSocket Library for Go](https://github.com/coder/websocket)
+- [gorilla/websocket: Fast, Well-Tested WebSocket for Go](https://github.com/gorilla/websocket)
+- [Airflow Trigger Rules (Astronomer Docs)](https://www.astronomer.io/docs/learn/airflow-trigger-rules)
+- [Understanding Trigger Rules in Apache Airflow (Damavis)](https://blog.damavis.com/en/trigger-rules-in-apache-airflow/)
+- [AWS: Avoiding Insurmountable Queue Backlogs](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/)
+- [Effective Backpressure Handling in Distributed Systems](https://dev.to/devcorner/effective-backpressure-handling-in-distributed-systems-techniques-implementations-and-workflows-16lm)
+- [Time-Based Retention Strategies in Postgres (Sequin)](https://blog.sequinstream.com/time-based-retention-strategies-in-postgres/)
+- [Auto-Archiving and Data Retention with pg_partman (Crunchy Data)](https://www.crunchydata.com/blog/auto-archiving-and-data-retention-management-in-postgres-with-pg_partman)
+- [Data Archiving and Retention in PostgreSQL (Data Egret)](https://dataegret.com/2025/05/data-archiving-and-retention-in-postgresql-best-practices-for-large-datasets/)
+- [Prometheus Go Client Library](https://pkg.go.dev/github.com/prometheus/client_golang/prometheus)
+- [Instrumenting a Go Application for Prometheus](https://prometheus.io/docs/guides/go-application/)
+- [Logging in Go with Slog (Dash0 Guide)](https://www.dash0.com/guides/logging-in-go-with-slog)
+- [Structured Logging with slog (Go Blog)](https://go.dev/blog/slog)
+- [REST API Pagination Best Practices (Merge)](https://www.merge.dev/blog/api-pagination-best-practices)
+- [LinkedIn Cruise Control REST APIs (Control Plane Patterns)](https://github.com/linkedin/cruise-control/wiki/REST-APIs)
+- [Temporal Schedules Documentation](https://docs.temporal.io/evaluate/development-production-features/schedules)
+
+---
+
+*Research completed: 2026-02-24*
+*Focus: v1.1 Runtime Engine features only (not full project)*
