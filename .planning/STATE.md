@@ -51,6 +51,12 @@ None.
 
 - Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0)
 
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Directory |
+|---|-------------|------|--------|-----------|
+| 1 | generate git ignore file and MIT license and readme | 2026-02-24 | ceb4988 | [1-generate-git-ignore-file-and-mit-license](./quick/1-generate-git-ignore-file-and-mit-license/) |
+
 ## Session Continuity
 
 Last session: 2026-02-24
