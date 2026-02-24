@@ -746,3 +746,59 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 		}
 	}
 }
+
+func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+	def.HandlerRef = "my-handler" // Set HandlerRef on the schedule definition.
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	var jobInserted *domain.Job
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	occWriter := &mockOccurrenceWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence) (bool, error) {
+			return true, nil
+		},
+	}
+
+	jobWriter := &mockJobWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, job *domain.Job) (bool, error) {
+			jobInserted = job
+			return true, nil
+		},
+	}
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 100}}
+			},
+		},
+		querier,
+		occWriter,
+		jobWriter,
+		&mockTxBeginner{},
+		nil,
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	if jobInserted == nil {
+		t.Fatal("expected job to be inserted")
+	}
+	if jobInserted.HandlerRef != "my-handler" {
+		t.Errorf("expected job HandlerRef %q, got %q", "my-handler", jobInserted.HandlerRef)
+	}
+}
