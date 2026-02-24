@@ -155,10 +155,10 @@ Plans:
   3. `DeadLetterRepository.ReplayInTx` INSERT includes `handler_ref` column bound to `newJob.HandlerRef`
   4. Replayed dead-letter jobs can be claimed and dispatched by the executor (no re-dead-lettering)
   5. Recovery-scanned jobs from DB carry correct HandlerRef for Dispatcher routing
-**Plans**: TBD
+**Plans**: 1 plan
 
 Plans:
-- [ ] 05.1-01: TBD
+- [ ] 05.1-01-PLAN.md — Fix HandlerRef in materializer.buildJob, DeadLetterService.Replay/BulkReplay, and ReplayInTx SQL INSERT + add test coverage
 
 ### Phase 6: Time Wheel and Dispatch Optimization
 **Goal**: A per-partition memory time wheel reduces dispatch latency from poll-interval to near-zero while maintaining DB as the authoritative source of truth
