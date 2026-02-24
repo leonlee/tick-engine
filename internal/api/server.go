@@ -153,3 +153,21 @@ func NewRouter(deps Dependencies) chi.Router {
 
 	return r
 }
+
+// RegisterDeadLetterRoutes adds dead-letter API endpoints to an existing router.
+// Called from main.go after the router is created because dead-letter handlers
+// depend on the dispatch layer which is wired separately from the standard API
+// dependency graph.
+func RegisterDeadLetterRoutes(r chi.Router, dlHandler *handler.DeadLetterHandler, deps Dependencies) {
+	r.Route("/v1/dead-letters", func(r chi.Router) {
+		r.Use(customMiddleware.TenantRequired(deps.TenantRepo))
+		r.Use(deps.RateLimiter.Handler)
+
+		r.Get("/", dlHandler.List)
+		r.Post("/replay", dlHandler.BulkReplay)
+		r.Route("/{id}", func(r chi.Router) {
+			r.Get("/", dlHandler.GetByID)
+			r.Post("/replay", dlHandler.Replay)
+		})
+	})
+}

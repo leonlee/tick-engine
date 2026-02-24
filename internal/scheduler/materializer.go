@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -42,6 +43,15 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// JobDispatcher is called after job creation to hand off to the execution engine.
+// Per CONTEXT.md: "Direct handoff from materializer."
+// The Dispatch call is non-blocking; the Dispatcher runs execution in a goroutine.
+// HandlerRef and RetryConfig are passed from the ScheduleDefinition so the
+// Dispatcher has them without needing a schedule lookup.
+type JobDispatcher interface {
+	Dispatch(ctx context.Context, job *domain.Job, handlerRef string, retryConfig json.RawMessage)
+}
+
 // MaterializerConfig configures the materializer service.
 type MaterializerConfig struct {
 	TickSize         time.Duration // From SchedulerConfig.TickSize (default 1s)
@@ -55,18 +65,21 @@ type MaterializerConfig struct {
 // partitions owned by this node, materializing occurrences, and creating
 // jobs with at-least-once delivery semantics.
 type Materializer struct {
-	cfg       MaterializerConfig
-	owner     PartitionOwner
-	querier   ScheduleQuerier
-	occWriter OccurrenceWriter
-	jobWriter JobWriter
-	txPool    TxBeginner
-	logger    *slog.Logger
-	stopCh    chan struct{}
-	doneCh    chan struct{}
+	cfg        MaterializerConfig
+	owner      PartitionOwner
+	querier    ScheduleQuerier
+	occWriter  OccurrenceWriter
+	jobWriter  JobWriter
+	txPool     TxBeginner
+	dispatcher JobDispatcher // Optional: nil-safe for backward compatibility in tests
+	logger     *slog.Logger
+	stopCh     chan struct{}
+	doneCh     chan struct{}
 }
 
 // NewMaterializer creates a new Materializer service.
+// The dispatcher parameter is optional: if nil, jobs are created but not dispatched
+// (preserving backward compatibility for tests).
 func NewMaterializer(
 	cfg MaterializerConfig,
 	owner PartitionOwner,
@@ -74,21 +87,23 @@ func NewMaterializer(
 	occWriter OccurrenceWriter,
 	jobWriter JobWriter,
 	txPool TxBeginner,
+	dispatcher JobDispatcher,
 	logger *slog.Logger,
 ) *Materializer {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Materializer{
-		cfg:       cfg,
-		owner:     owner,
-		querier:   querier,
-		occWriter: occWriter,
-		jobWriter: jobWriter,
-		txPool:    txPool,
-		logger:    logger,
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
+		cfg:        cfg,
+		owner:      owner,
+		querier:    querier,
+		occWriter:  occWriter,
+		jobWriter:  jobWriter,
+		txPool:     txPool,
+		dispatcher: dispatcher,
+		logger:     logger,
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
 	}
 }
 
@@ -204,6 +219,7 @@ func (m *Materializer) processSchedule(
 	}()
 
 	var lastFireTime time.Time
+	var createdJobs []*domain.Job // Track jobs for post-commit dispatch
 	for i, decision := range decisions {
 		occ := m.buildOccurrence(def, decision, occurrences[i])
 
@@ -225,6 +241,7 @@ func (m *Materializer) processSchedule(
 			if _, err := m.jobWriter.InsertInTx(ctx, tx, job); err != nil {
 				return fmt.Errorf("insert job: %w", err)
 			}
+			createdJobs = append(createdJobs, job)
 		}
 
 		// Log misfire decision.
@@ -275,6 +292,15 @@ func (m *Materializer) processSchedule(
 	// Commit transaction.
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
+	}
+
+	// AFTER commit: hand off created jobs to the Dispatcher.
+	// Per CONTEXT.md: "Direct handoff from materializer."
+	// Dispatch is non-blocking, so this does not block the materializer loop.
+	if m.dispatcher != nil {
+		for _, job := range createdJobs {
+			m.dispatcher.Dispatch(ctx, job, def.HandlerRef, def.RetryConfig)
+		}
 	}
 
 	return nil

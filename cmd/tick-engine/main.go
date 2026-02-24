@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +12,15 @@ import (
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/api"
+	"github.com/tickengine/tick-engine/internal/api/handler"
 	"github.com/tickengine/tick-engine/internal/cluster"
 	"github.com/tickengine/tick-engine/internal/config"
+	"github.com/tickengine/tick-engine/internal/dispatch"
+	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
 	"github.com/tickengine/tick-engine/internal/scheduler"
+	"github.com/tickengine/tick-engine/internal/service"
 	"github.com/tickengine/tick-engine/internal/storage/postgres"
 )
 
@@ -23,6 +28,20 @@ import (
 type nodeCounter struct{ node *cluster.Node }
 
 func (n *nodeCounter) MemberCount() int { return len(n.node.Members()) }
+
+// dispatcherAdapter adapts the dispatch.Dispatcher to the scheduler.JobDispatcher interface.
+// The materializer passes (ctx, job, handlerRef, retryConfig); the Dispatcher needs a DispatchRequest.
+type dispatcherAdapter struct {
+	d *dispatch.Dispatcher
+}
+
+func (a *dispatcherAdapter) Dispatch(ctx context.Context, job *domain.Job, handlerRef string, retryConfig json.RawMessage) {
+	a.d.Dispatch(ctx, dispatch.DispatchRequest{
+		Job:         job,
+		RetryConfig: retryConfig,
+		HandlerRef:  handlerRef,
+	})
+}
 
 func main() {
 	ctx := context.Background()
@@ -92,7 +111,44 @@ func main() {
 	}
 	logger.Info("lease manager started")
 
-	// 6. API dependencies + router (general pool for repositories)
+	// 6. Dispatcher (execution engine)
+	jobRepo := repository.NewJobRepository(pools.General)
+	runRepo := repository.NewRunRepository(pools.General)
+	deadLetterRepo := repository.NewDeadLetterRepository(pools.General)
+
+	dispatcher := dispatch.NewDispatcher(dispatch.DispatcherConfig{
+		HeartbeatInterval:        cfg.Dispatcher.HeartbeatInterval,
+		HeartbeatTimeout:         cfg.Dispatcher.HeartbeatTimeout,
+		DefaultTimeoutMs:         cfg.Dispatcher.DefaultTimeoutMs,
+		MaxConcurrentPerExecutor: cfg.Dispatcher.MaxConcurrentPerExecutor,
+		DeadLetterRetentionDays:  cfg.Dispatcher.DeadLetterRetentionDays,
+	}, jobRepo, runRepo, deadLetterRepo, pools.General, logger)
+	// NOTE: No handlers registered yet in Phase 5 main.go.
+	// Handlers are registered by application code that imports the tick-engine library.
+	// Example: dispatcher.Register("my-handler", myHandler)
+	logger.Info("dispatcher created")
+
+	// 6.5 Recovery scanner (scans owned partitions for stale/orphaned jobs)
+	recoveryScanner := dispatch.NewRecoveryScanner(
+		jobRepo,
+		dispatcher,
+		cfg.Dispatcher.HeartbeatTimeout,
+		cfg.Dispatcher.RecoveryBatchSize,
+		logger,
+	)
+
+	recoveryCtx, cancelRecovery := context.WithCancel(ctx)
+	go recoveryScanner.RunPeriodic(recoveryCtx, func() []int {
+		partitions := manager.OwnedPartitions()
+		ids := make([]int, len(partitions))
+		for i, p := range partitions {
+			ids[i] = p.PartitionID
+		}
+		return ids
+	}, cfg.Dispatcher.RecoveryScanInterval)
+	logger.Info("recovery scanner started")
+
+	// 7. API dependencies + router (general pool for repositories)
 	ready := &atomic.Bool{}
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
 	deps.Ready = ready
@@ -101,17 +157,23 @@ func main() {
 	// Debug endpoint (outside /v1, no auth -- per CONTEXT.md: protect via network policy).
 	debugHandler := partition.DebugHandler(manager, bootstrapResult.Ring, &nodeCounter{node: bootstrapResult.Node})
 	router.Get("/debug/leases", debugHandler)
+
+	// Dead-letter API endpoints (under /v1 with tenant middleware).
+	scheduleRepo := repository.NewScheduleRepository(pools.General)
+	deadLetterService := service.NewDeadLetterService(deadLetterRepo, jobRepo, scheduleRepo, pools.General, logger)
+	deadLetterHandler := handler.NewDeadLetterHandler(deadLetterService, logger)
+	api.RegisterDeadLetterRoutes(router, deadLetterHandler, deps)
 	logger.Info("router ready")
 
-	// 6.5 Materializer (data plane -- processes owned partitions)
+	// 7.5 Materializer (data plane -- processes owned partitions)
+	// Materializer hands off created jobs to the Dispatcher after commit.
 	occRepo := repository.NewOccurrenceRepository(pools.General)
-	jobRepo := repository.NewJobRepository(pools.General)
 	materializer := scheduler.NewMaterializer(scheduler.MaterializerConfig{
 		TickSize:         cfg.Scheduler.TickSize,
 		BatchSize:        cfg.Scheduler.BatchSize,
 		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
 		MaxCatchupWindow: 24 * time.Hour,
-	}, manager, occRepo, occRepo, jobRepo, pools.General, logger)
+	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, logger)
 
 	go func() {
 		if err := materializer.Run(ctx); err != nil && err != context.Canceled {
@@ -120,13 +182,13 @@ func main() {
 	}()
 	logger.Info("materializer started")
 
-	// 7. HTTP server
+	// 8. HTTP server
 	srv := &http.Server{
 		Addr:    cfg.Server.Addr,
 		Handler: router,
 	}
 
-	// 8. Signal handling
+	// 9. Signal handling
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
@@ -143,32 +205,45 @@ func main() {
 	ready.Store(true)
 	logger.Info("application ready")
 
-	// 9. Wait for signal + graceful shutdown (CONTEXT.md locked order)
+	// 10. Wait for signal + graceful shutdown
+	// Order: HTTP -> Materializer -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
 	<-sigCh
 	logger.Info("shutdown signal received")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Shutdown order: HTTP server -> Materializer -> Lease manager -> Raft node -> pools
+	// Stop HTTP server first (stop accepting new requests).
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "error", err)
 	}
 	logger.Info("http server stopped")
 
+	// Stop Materializer (stop producing new jobs for the Dispatcher).
 	materializer.Stop()
 	logger.Info("materializer stopped")
 
+	// Stop Dispatcher (drain in-flight jobs, cancel active contexts).
+	dispatcher.Stop(shutdownCtx)
+	logger.Info("dispatcher stopped")
+
+	// Stop Recovery Scanner.
+	cancelRecovery()
+	logger.Info("recovery scanner stopped")
+
+	// Stop Lease Manager.
 	if err := manager.Stop(shutdownCtx); err != nil {
 		logger.Error("lease manager stop error", "error", err)
 	}
 	logger.Info("lease manager stopped")
 
+	// Shutdown Raft node.
 	if err := bootstrapResult.Node.Shutdown(); err != nil {
 		logger.Error("raft node shutdown error", "error", err)
 	}
 	logger.Info("raft node stopped")
 
+	// Close pools last.
 	pools.Close()
 	logger.Info("pools closed, shutdown complete")
 }

@@ -194,6 +194,7 @@ func TestMaterializer_NoOwnedPartitions(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -235,6 +236,7 @@ func TestMaterializer_NoDueSchedules(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -297,6 +299,7 @@ func TestMaterializer_BasicCronMaterialization(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -376,6 +379,7 @@ func TestMaterializer_MisfireSkip(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -441,6 +445,7 @@ func TestMaterializer_MisfireClamp(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -514,6 +519,7 @@ func TestMaterializer_DuplicateOccurrence(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -590,6 +596,7 @@ func TestMaterializer_OneTimeCompletion(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return mTx, nil }},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -628,6 +635,7 @@ func TestMaterializer_StalePartition(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -653,6 +661,7 @@ func TestMaterializer_StopCleanly(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 
@@ -720,6 +729,7 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{},
+		nil, // no dispatcher in tests
 		testLogger(),
 	)
 

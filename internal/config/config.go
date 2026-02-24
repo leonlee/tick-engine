@@ -18,12 +18,13 @@ import (
 
 // Config is the top-level application configuration.
 type Config struct {
-	DB        DBConfig        `koanf:"db"`
-	Lease     LeaseConfig     `koanf:"lease"`
-	Log       LogConfig       `koanf:"log"`
-	Scheduler SchedulerConfig `koanf:"scheduler"`
-	Cluster   ClusterConfig   `koanf:"cluster"`
-	Server    ServerConfig    `koanf:"server"`
+	DB         DBConfig         `koanf:"db"`
+	Lease      LeaseConfig      `koanf:"lease"`
+	Log        LogConfig        `koanf:"log"`
+	Scheduler  SchedulerConfig  `koanf:"scheduler"`
+	Cluster    ClusterConfig    `koanf:"cluster"`
+	Server     ServerConfig     `koanf:"server"`
+	Dispatcher DispatcherConfig `koanf:"dispatcher"`
 }
 
 // ServerConfig holds HTTP server settings.
@@ -73,6 +74,17 @@ type ClusterConfig struct {
 	DataDir      string        `koanf:"data_dir"`      // Default: "./data/raft"
 	JoinAddr     string        `koanf:"join_addr"`     // Empty = bootstrap new cluster.
 	StartupDelay time.Duration `koanf:"startup_delay"` // Default: 3s (within 2-5s per design)
+}
+
+// DispatcherConfig holds job execution dispatcher settings.
+type DispatcherConfig struct {
+	HeartbeatInterval        time.Duration `koanf:"heartbeat_interval"`         // Default: 5s
+	HeartbeatTimeout         time.Duration `koanf:"heartbeat_timeout"`          // Default: 30s
+	DefaultTimeoutMs         int64         `koanf:"default_timeout_ms"`         // Default: 300000 (5 min)
+	MaxConcurrentPerExecutor int           `koanf:"max_concurrent_per_executor"` // Default: 100
+	RecoveryBatchSize        int           `koanf:"recovery_batch_size"`        // Default: 50
+	RecoveryScanInterval     time.Duration `koanf:"recovery_scan_interval"`     // Default: 30s
+	DeadLetterRetentionDays  int           `koanf:"dead_letter_retention_days"` // Default: 30
 }
 
 // DefaultConfigPath is the default config file location.
@@ -130,7 +142,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -200,6 +212,29 @@ func (c *Config) applyDefaults() error {
 		c.Scheduler.MisfireGraceMs = 60000
 	}
 
+	// Dispatcher defaults
+	if c.Dispatcher.HeartbeatInterval == 0 {
+		c.Dispatcher.HeartbeatInterval = 5 * time.Second
+	}
+	if c.Dispatcher.HeartbeatTimeout == 0 {
+		c.Dispatcher.HeartbeatTimeout = 30 * time.Second
+	}
+	if c.Dispatcher.DefaultTimeoutMs == 0 {
+		c.Dispatcher.DefaultTimeoutMs = 300000 // 5 minutes
+	}
+	if c.Dispatcher.MaxConcurrentPerExecutor == 0 {
+		c.Dispatcher.MaxConcurrentPerExecutor = 100
+	}
+	if c.Dispatcher.RecoveryBatchSize == 0 {
+		c.Dispatcher.RecoveryBatchSize = 50
+	}
+	if c.Dispatcher.RecoveryScanInterval == 0 {
+		c.Dispatcher.RecoveryScanInterval = 30 * time.Second
+	}
+	if c.Dispatcher.DeadLetterRetentionDays == 0 {
+		c.Dispatcher.DeadLetterRetentionDays = 30
+	}
+
 	// Server defaults
 	if c.Server.Addr == "" {
 		c.Server.Addr = ":8080"
@@ -252,6 +287,20 @@ func (c *Config) Validate() error {
 
 	if c.Cluster.JoinAddr != "" && c.Cluster.BindAddr == "" {
 		errs = append(errs, errors.New("cluster.bind_addr must not be empty when cluster.join_addr is set"))
+	}
+
+	// Dispatcher validation
+	if c.Dispatcher.HeartbeatInterval <= 0 {
+		errs = append(errs, fmt.Errorf("dispatcher.heartbeat_interval must be > 0, got %s", c.Dispatcher.HeartbeatInterval))
+	}
+	if c.Dispatcher.HeartbeatTimeout <= c.Dispatcher.HeartbeatInterval {
+		errs = append(errs, fmt.Errorf("dispatcher.heartbeat_timeout (%s) must be > dispatcher.heartbeat_interval (%s)", c.Dispatcher.HeartbeatTimeout, c.Dispatcher.HeartbeatInterval))
+	}
+	if c.Dispatcher.DefaultTimeoutMs <= 0 {
+		errs = append(errs, fmt.Errorf("dispatcher.default_timeout_ms must be > 0, got %d", c.Dispatcher.DefaultTimeoutMs))
+	}
+	if c.Dispatcher.MaxConcurrentPerExecutor <= 0 {
+		errs = append(errs, fmt.Errorf("dispatcher.max_concurrent_per_executor must be > 0, got %d", c.Dispatcher.MaxConcurrentPerExecutor))
 	}
 
 	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
