@@ -21,8 +21,8 @@ Requirements for initial release. Each maps to roadmap phases.
 
 - [ ] **EXEC-01**: System guarantees at-least-once delivery for all scheduled jobs
 - [ ] **EXEC-02**: Tasks execute across a pool of distributed workers
-- [ ] **EXEC-03**: Failed tasks retry with configurable backoff, max attempts, jitter, and retry window
-- [ ] **EXEC-04**: System enforces per-task timeout and marks stuck tasks as failed
+- [x] **EXEC-03**: Failed tasks retry with configurable backoff, max attempts, jitter, and retry window
+- [x] **EXEC-04**: System enforces per-task timeout and marks stuck tasks as failed
 - [ ] **EXEC-05**: Scheduler pushes best-effort hints via WebSocket; executors claim jobs from DB authoritatively
 - [x] **EXEC-06**: Every job carries a framework-generated idempotency key for exactly-once effects
 - [ ] **EXEC-07**: Jobs exhausting all retries move to a dead-letter queue for inspection and replay
@@ -54,7 +54,7 @@ Requirements for initial release. Each maps to roadmap phases.
 - [x] **FAIL-02**: Workers hold time-limited leases; expired leases trigger reassignment
 - [ ] **FAIL-03**: System self-heals on node loss by redistributing partitions and reconciling work
 - [x] **FAIL-04**: Every lease includes a monotonic fencing token validated on all state-mutating writes
-- [ ] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
+- [x] **FAIL-05**: Each task defines its own failure policy: retry with backoff, fail-fast, or dead-letter
 - [ ] **FAIL-06**: Partition rebalance rebuilds time wheel from DB and reconciles in-flight jobs
 
 ## v2 Requirements
@@ -109,8 +109,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SCHED-07 | Phase 3 | Complete |
 | EXEC-01 | Phase 5 | Pending |
 | EXEC-02 | Phase 5 | Pending |
-| EXEC-03 | Phase 5 | Pending |
-| EXEC-04 | Phase 5 | Pending |
+| EXEC-03 | Phase 5 | Complete |
+| EXEC-04 | Phase 5 | Complete |
 | EXEC-05 | Phase 7 | Pending |
 | EXEC-06 | Phase 4 | Complete |
 | EXEC-07 | Phase 5 | Pending |
@@ -130,7 +130,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | FAIL-02 | Phase 2 (+3.1 wiring) | Complete |
 | FAIL-03 | Phase 5 | Pending |
 | FAIL-04 | Phase 2 | Complete |
-| FAIL-05 | Phase 5 | Pending |
+| FAIL-05 | Phase 5 | Complete |
 | FAIL-06 | Phase 6 | Pending |
 
 **Coverage:**

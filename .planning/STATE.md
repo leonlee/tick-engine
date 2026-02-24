@@ -5,23 +5,23 @@
 See: .planning/PROJECT.md (updated 2026-02-21)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 04: Occurrence Materialization
+**Current focus:** Phase 05: Job Execution
 
 ## Current Position
 
-Phase: 04 (Occurrence Materialization)
-Plan: 3 of 3 in current phase
-Status: Phase Complete
-Last activity: 2026-02-23 -- Completed 04-03-PLAN.md (Materializer service and lifecycle wiring)
+Phase: 05 (Job Execution)
+Plan: 1 of 4 in current phase
+Status: In Progress
+Last activity: 2026-02-24 -- Completed 05-01-PLAN.md (Dispatch foundation: types, retry, migration)
 
-Progress: [████████████████] 100%
+Progress: [████░░░░░░░░░░░░] 25%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 18
+- Total plans completed: 19
 - Average duration: 4min
-- Total execution time: 1.24 hours
+- Total execution time: 1.29 hours
 
 **By Phase:**
 
@@ -34,12 +34,14 @@ Progress: [████████████████] 100%
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
+| 5 - Job Execution | 1/4 | 3min | 3min |
+
 **Recent Trend:**
-- Last 5 plans: 03.1-02 (2min), 03.2-01 (3min), 04-02 (2min), 04-01 (10min), 04-03 (5min)
+- Last 5 plans: 03.2-01 (3min), 04-02 (2min), 04-01 (10min), 04-03 (5min), 05-01 (3min)
 - Trend: Stable
 
 *Updated after each plan completion*
-| Phase 04 P03 | 5min | 3 tasks | 3 files |
+| Phase 05 P01 | 3min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -109,6 +111,11 @@ Recent decisions affecting current work:
 - [Phase 04]: TxBeginner interface abstracts pgxpool.Pool.Begin for testability
 - [Phase 04]: OccurrenceRepository satisfies both ScheduleQuerier and OccurrenceWriter -- single repo passed twice
 - [Phase 04]: Materializer stopped before lease manager in shutdown -- writes depend on lease ownership
+- [05-01]: Handler interface uses Result struct (not bare error) for structured failure reporting with error code, retryable flag, metadata
+- [05-01]: JobContext.ExtendTimeout is non-blocking send to channel -- drops if Dispatcher not ready
+- [05-01]: ParseRetryPolicy fills defaults for zero/missing fields rather than rejecting partial config
+- [05-01]: ComputeRetryDelay uses iterative doubling loop (not bit shift) for overflow protection
+- [05-01]: ShouldRetry checks failure mode first, then retryable flag, then max attempts, then retry window
 
 ### Pending Todos
 
@@ -122,6 +129,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-02-23
-Stopped at: Completed 04-03-PLAN.md (Materializer service and lifecycle wiring) -- Phase 04 complete, all 3 plans done
-Resume file: .planning/phases/04-occurrence-materialization/04-03-SUMMARY.md
+Last session: 2026-02-24
+Stopped at: Completed 05-01-PLAN.md (Dispatch foundation: types, retry engine, migration)
+Resume file: .planning/phases/05-job-execution/05-01-SUMMARY.md
