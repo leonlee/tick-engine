@@ -10,18 +10,18 @@ See: .planning/PROJECT.md (updated 2026-02-21)
 ## Current Position
 
 Phase: 05 (Job Execution)
-Plan: 4 of 4 in current phase
+Plan: 5 of 5 in current phase
 Status: Complete
-Last activity: 2026-02-24 -- Completed 05-04-PLAN.md (End-to-end wiring)
+Last activity: 2026-02-24 -- Completed 05-05-PLAN.md (HandlerRef wiring gap closure)
 
 Progress: [████████████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 22
+- Total plans completed: 23
 - Average duration: 4min
-- Total execution time: 1.68 hours
+- Total execution time: 1.71 hours
 
 **By Phase:**
 
@@ -34,10 +34,10 @@ Progress: [████████████████] 100%
 | 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
 | 4 - Occurrence Materialization | 3/3 | 17min | 6min |
 
-| 5 - Job Execution | 4/4 | 19min | 5min |
+| 5 - Job Execution | 5/5 | 21min | 4min |
 
 **Recent Trend:**
-- Last 5 plans: 04-03 (5min), 05-01 (3min), 05-02 (3min), 05-03 (6min), 05-04 (7min)
+- Last 5 plans: 05-01 (3min), 05-02 (3min), 05-03 (6min), 05-04 (7min), 05-05 (2min)
 - Trend: Stable
 
 *Updated after each plan completion*
@@ -45,6 +45,7 @@ Progress: [████████████████] 100%
 | Phase 05 P02 | 3min | 2 tasks | 3 files |
 | Phase 05 P03 | 6min | 2 tasks | 3 files |
 | Phase 05 P04 | 7min | 2 tasks | 7 files |
+| Phase 05 P05 | 2min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -136,6 +137,7 @@ Recent decisions affecting current work:
 - [05-04]: RegisterDeadLetterRoutes function enables late-binding dead-letter routes without coupling API Dependencies to dispatch
 - [05-04]: BulkReplay uses per-entry transactions (not single bulk tx) for partial progress on failures
 - [05-04]: Recovery scanner runs as goroutine with context cancellation for clean shutdown
+- [05-05]: HandlerRef placed between PartitionKey and State in Job struct to match DB column ordering convention
 
 ### Pending Todos
 
@@ -150,5 +152,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-02-24
-Stopped at: Completed 05-04-PLAN.md (End-to-end wiring) -- Phase 05 complete
-Resume file: .planning/phases/05-job-execution/05-04-SUMMARY.md
+Stopped at: Completed 05-05-PLAN.md (HandlerRef wiring gap closure) -- Phase 05 fully complete
+Resume file: .planning/phases/05-job-execution/05-05-SUMMARY.md
