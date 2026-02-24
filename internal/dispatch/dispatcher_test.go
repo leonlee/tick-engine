@@ -764,8 +764,10 @@ func TestRecoveryScanner_FailsStaleJobs(t *testing.T) {
 func TestRecoveryScanner_ReDispatchesQueuedJobs(t *testing.T) {
 	queuedJob1 := newTestJob()
 	queuedJob1.State = domain.JobStateRunning // ClaimQueuedJobs transitions to running
+	queuedJob1.HandlerRef = "test-handler-1"
 	queuedJob2 := newTestJob()
 	queuedJob2.State = domain.JobStateRunning
+	queuedJob2.HandlerRef = "test-handler-2"
 
 	recoveryStore := &mockRecoveryJobStore{
 		queuedJobs: []*domain.Job{queuedJob1, queuedJob2},
@@ -774,13 +776,13 @@ func TestRecoveryScanner_ReDispatchesQueuedJobs(t *testing.T) {
 	dlStore := &mockDeadLetterStore{}
 	d := newTestDispatcher(&recoveryStore.mockJobStore, runStore, dlStore)
 
-	// Register a handler so the jobs can be dispatched.
+	// Register handlers by HandlerRef (not PartitionKey) to prove recovery uses job.HandlerRef.
 	var dispatched atomic.Int32
-	d.Register(queuedJob1.PartitionKey, HandleFunc(func(ctx context.Context, job *domain.Job) Result {
+	d.Register("test-handler-1", HandleFunc(func(ctx context.Context, job *domain.Job) Result {
 		dispatched.Add(1)
 		return Result{}
 	}))
-	d.Register(queuedJob2.PartitionKey, HandleFunc(func(ctx context.Context, job *domain.Job) Result {
+	d.Register("test-handler-2", HandleFunc(func(ctx context.Context, job *domain.Job) Result {
 		dispatched.Add(1)
 		return Result{}
 	}))

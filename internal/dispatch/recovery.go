@@ -184,7 +184,7 @@ func (rs *RecoveryScanner) reDispatchQueuedJobs(ctx context.Context, partitionID
 			// Dispatch each claimed job. The Dispatcher will handle execution.
 			rs.dispatcher.Dispatch(ctx, DispatchRequest{
 				Job:        job,
-				HandlerRef: job.PartitionKey, // Note: handler_ref would be looked up from schedule in production
+				HandlerRef: job.HandlerRef,
 			})
 			total++
 		}
