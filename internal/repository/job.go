@@ -75,13 +75,13 @@ func (r *pgxJobRepository) InsertInTx(ctx context.Context, tx pgx.Tx, job *domai
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO jobs (
 			job_id, tenant_id, schedule_id, occurrence_id,
-			scheduled_time, priority, partition_key, state,
+			scheduled_time, priority, partition_key, handler_ref, state,
 			payload, timeout_ms, idempotency_key, partition_id,
 			version, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
 		ON CONFLICT (idempotency_key, schedule_id) DO NOTHING`,
 		job.ID.String(), job.TenantID.String(), job.ScheduleID.String(), job.OccurrenceID.String(),
-		job.ScheduledTime, job.Priority, job.PartitionKey, string(job.State),
+		job.ScheduledTime, job.Priority, job.PartitionKey, job.HandlerRef, string(job.State),
 		job.Payload, job.TimeoutMs, job.IdempotencyKey, job.PartitionID,
 		job.Version,
 	)
@@ -114,7 +114,7 @@ func (r *pgxJobRepository) ClaimQueuedJobs(ctx context.Context, partitionIDs []i
 		FROM claimable c
 		WHERE j.job_id = c.job_id AND j.schedule_id = c.schedule_id
 		RETURNING j.job_id, j.tenant_id, j.schedule_id, j.occurrence_id,
-		          j.scheduled_time, j.priority, j.partition_key, j.state,
+		          j.scheduled_time, j.priority, j.partition_key, j.handler_ref, j.state,
 		          j.payload, j.timeout_ms, j.idempotency_key, j.partition_id,
 		          j.version, j.created_at, j.updated_at`,
 		partitionIDs, limit,
@@ -263,7 +263,7 @@ func (r *pgxJobRepository) CountRunningForTenant(ctx context.Context, tenantID s
 func (r *pgxJobRepository) FindStaleRunningJobs(ctx context.Context, partitionIDs []int, heartbeatThreshold time.Time) ([]*domain.Job, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT job_id, tenant_id, schedule_id, occurrence_id,
-		       scheduled_time, priority, partition_key, state,
+		       scheduled_time, priority, partition_key, handler_ref, state,
 		       payload, timeout_ms, idempotency_key, partition_id,
 		       version, created_at, updated_at
 		FROM jobs
@@ -295,7 +295,7 @@ func (r *pgxJobRepository) FindStaleRunningJobs(ctx context.Context, partitionID
 
 // scanJobRow scans a single Job from query results.
 // Column order: job_id, tenant_id, schedule_id, occurrence_id, scheduled_time,
-// priority, partition_key, state, payload, timeout_ms, idempotency_key,
+// priority, partition_key, handler_ref, state, payload, timeout_ms, idempotency_key,
 // partition_id, version, created_at, updated_at.
 func scanJobRow(rows pgx.Rows) (*domain.Job, error) {
 	var (
@@ -309,7 +309,7 @@ func scanJobRow(rows pgx.Rows) (*domain.Job, error) {
 
 	err := rows.Scan(
 		&jobIDStr, &tenantIDStr, &scheduleIDStr, &occurrenceIDStr,
-		&job.ScheduledTime, &job.Priority, &job.PartitionKey, &stateStr,
+		&job.ScheduledTime, &job.Priority, &job.PartitionKey, &job.HandlerRef, &stateStr,
 		&job.Payload, &job.TimeoutMs, &job.IdempotencyKey, &job.PartitionID,
 		&job.Version, &job.CreatedAt, &job.UpdatedAt,
 	)

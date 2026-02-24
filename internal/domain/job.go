@@ -37,6 +37,7 @@ type Job struct {
 	ScheduledTime  time.Time
 	Priority       int
 	PartitionKey   string
+	HandlerRef     string // Denormalized from schedule_definitions for Dispatcher routing
 	State          State
 	Payload        json.RawMessage
 	TimeoutMs      int64
