@@ -27,6 +27,8 @@ type Config struct {
 	Ops        OpsConfig        `koanf:"ops"`
 	Dispatcher DispatcherConfig `koanf:"dispatcher"`
 	Wheel      WheelConfig      `koanf:"wheel"`
+	WebSocket  WebSocketConfig  `koanf:"websocket"`
+	Control    ControlConfig    `koanf:"control"`
 }
 
 // WheelConfig holds per-partition time wheel settings.
@@ -36,6 +38,25 @@ type WheelConfig struct {
 	DispatchQueueDepth    int           `koanf:"dispatch_queue_depth"`     // Default: 5000
 	RebalanceGracePeriod  time.Duration `koanf:"rebalance_grace_period"`   // Default: 45s
 	PromotionPollInterval time.Duration `koanf:"promotion_poll_interval"`  // Default: 10s
+}
+
+// WebSocketConfig holds WebSocket server settings for executor connections.
+type WebSocketConfig struct {
+	Addr            string        `koanf:"addr"`              // Default: ":8081"
+	ReadBufferSize  int           `koanf:"read_buffer_size"`  // Default: 4096
+	WriteBufferSize int           `koanf:"write_buffer_size"` // Default: 4096
+	SendChannelSize int           `koanf:"send_channel_size"` // Default: 256
+	PingInterval    time.Duration `koanf:"ping_interval"`     // Default: 15s
+	PongTimeout     time.Duration `koanf:"pong_timeout"`      // Default: 45s (3x ping)
+	HintAckTimeout  time.Duration `koanf:"hint_ack_timeout"`  // Default: 10s
+	GracePeriod     time.Duration `koanf:"grace_period"`      // Default: 30s
+	MaxMessageSize  int64         `koanf:"max_message_size"`  // Default: 65536
+	AuthToken       string        `koanf:"auth_token"`        // Pre-shared token; empty means no auth required
+}
+
+// ControlConfig holds control plane settings.
+type ControlConfig struct {
+	DefaultTTLSeconds int64 `koanf:"default_ttl_seconds"` // Default: 300 (5 minutes)
 }
 
 // OpsConfig holds observability/ops server settings.
@@ -158,7 +179,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -275,6 +296,40 @@ func (c *Config) applyDefaults() error {
 		c.Wheel.PromotionPollInterval = 10 * time.Second
 	}
 
+	// WebSocket defaults
+	if c.WebSocket.Addr == "" {
+		c.WebSocket.Addr = ":8081"
+	}
+	if c.WebSocket.ReadBufferSize == 0 {
+		c.WebSocket.ReadBufferSize = 4096
+	}
+	if c.WebSocket.WriteBufferSize == 0 {
+		c.WebSocket.WriteBufferSize = 4096
+	}
+	if c.WebSocket.SendChannelSize == 0 {
+		c.WebSocket.SendChannelSize = 256
+	}
+	if c.WebSocket.PingInterval == 0 {
+		c.WebSocket.PingInterval = 15 * time.Second
+	}
+	if c.WebSocket.PongTimeout == 0 {
+		c.WebSocket.PongTimeout = 45 * time.Second
+	}
+	if c.WebSocket.HintAckTimeout == 0 {
+		c.WebSocket.HintAckTimeout = 10 * time.Second
+	}
+	if c.WebSocket.GracePeriod == 0 {
+		c.WebSocket.GracePeriod = 30 * time.Second
+	}
+	if c.WebSocket.MaxMessageSize == 0 {
+		c.WebSocket.MaxMessageSize = 65536
+	}
+
+	// Control defaults
+	if c.Control.DefaultTTLSeconds == 0 {
+		c.Control.DefaultTTLSeconds = 300
+	}
+
 	// Cluster defaults
 	if c.Cluster.BindAddr == "" {
 		c.Cluster.BindAddr = "127.0.0.1:7946"
@@ -350,6 +405,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Wheel.PromotionPollInterval <= 0 {
 		errs = append(errs, fmt.Errorf("wheel.promotion_poll_interval must be > 0, got %s", c.Wheel.PromotionPollInterval))
+	}
+
+	// WebSocket validation
+	if c.WebSocket.PingInterval <= 0 {
+		errs = append(errs, fmt.Errorf("websocket.ping_interval must be > 0, got %s", c.WebSocket.PingInterval))
+	}
+	if c.WebSocket.PongTimeout <= c.WebSocket.PingInterval {
+		errs = append(errs, fmt.Errorf("websocket.pong_timeout (%s) must be > websocket.ping_interval (%s)", c.WebSocket.PongTimeout, c.WebSocket.PingInterval))
+	}
+	if c.WebSocket.GracePeriod <= 0 {
+		errs = append(errs, fmt.Errorf("websocket.grace_period must be > 0, got %s", c.WebSocket.GracePeriod))
+	}
+	if c.WebSocket.HintAckTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("websocket.hint_ack_timeout must be > 0, got %s", c.WebSocket.HintAckTimeout))
 	}
 
 	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
