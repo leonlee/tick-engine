@@ -17,12 +17,13 @@ const (
 	JobStateSucceeded    State = "succeeded"
 	JobStateFailed       State = "failed"
 	JobStateDeadLettered State = "dead_lettered"
+	JobStateSkipped      State = "skipped" // Dispatch-time skip: schedule was paused/cancelled after promotion
 )
 
 // JobTransitions defines valid state transitions for jobs.
-// Terminal: succeeded, cancelled, timed_out, dead_lettered.
+// Terminal: succeeded, cancelled, timed_out, dead_lettered, skipped.
 var JobTransitions = map[State][]State{
-	JobStateQueued:  {JobStateRunning, JobStateCancelled, JobStatePaused},
+	JobStateQueued:  {JobStateRunning, JobStateCancelled, JobStatePaused, JobStateSkipped},
 	JobStateRunning: {JobStateSucceeded, JobStateFailed, JobStateTimedOut, JobStateCancelled},
 	JobStatePaused:  {JobStateQueued, JobStateCancelled},
 	JobStateFailed:  {JobStateQueued, JobStateDeadLettered}, // queued = retry
