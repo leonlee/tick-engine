@@ -33,7 +33,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - Decimal phases (7.1, 7.2): Urgent insertions (marked with INSERTED)
 
 - [x] **Phase 6: Observability Foundation** - Prometheus metrics registry, structured logging correlation, and /metrics endpoint as cross-cutting foundation for all subsequent phases
-- [ ] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
+- [x] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
 - [ ] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
 - [ ] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
 - [ ] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation
@@ -70,9 +70,9 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 07-01-PLAN.md — TimeWheel data structure, DispatchQueue, WheelConfig, metrics, and job skipped state (TDD)
-- [ ] 07-02-PLAN.md — Promoter DB-to-wheel pipeline, PromotionRepository, and ScheduleStateChecker (TDD)
-- [ ] 07-03-PLAN.md — WheelManager integration, materializer notification, partition lifecycle, and main.go wiring
+- [x] 07-01-PLAN.md — TimeWheel data structure, DispatchQueue, WheelConfig, metrics, and job skipped state (TDD)
+- [x] 07-02-PLAN.md — Promoter DB-to-wheel pipeline, PromotionRepository, and ScheduleStateChecker (TDD)
+- [x] 07-03-PLAN.md — WheelManager integration, materializer notification, partition lifecycle, and main.go wiring
 
 ### Phase 8: WebSocket Dispatch and Control Plane
 **Goal**: Executors receive job dispatch hints over persistent WebSocket connections and operators control the system via push commands -- executors are stateless and never touch DB
@@ -161,7 +161,7 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
 | 5. Job Execution | v1.0 | 5/5 | Complete | 2026-02-24 |
 | 5.1. HandlerRef Persistence Fix | v1.0 | 1/1 | Complete | 2026-02-24 |
 | 6. Observability Foundation | v1.1 | 2/2 | Complete | 2026-02-25 |
-| 7. Two-Tier Time Wheel | v1.1 | 0/? | Not started | - |
+| 7. Two-Tier Time Wheel | v1.1 | 3/3 | Complete | 2026-02-25 |
 | 8. WebSocket Dispatch and Control Plane | v1.1 | 0/? | Not started | - |
 | 9. DAG Runtime Resolution | v1.1 | 0/? | Not started | - |
 | 10. Backpressure | v1.1 | 0/? | Not started | - |

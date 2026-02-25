@@ -5,16 +5,16 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 7 - Two-Tier Time Wheel
+**Current focus:** Phase 8 - WebSocket Dispatch and Control Plane
 
 ## Current Position
 
-Phase: 7 of 12 (Two-Tier Time Wheel)
-Plan: 3 of 3
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 07-01 (Foundation Data Structures)
+Phase: 8 of 12 (WebSocket Dispatch and Control Plane)
+Plan: 1 of ?
+Status: Not Started
+Last activity: 2026-02-25 -- Completed Phase 7 (Two-Tier Time Wheel)
 
-Progress: v1.0 [##########] 100% | v1.1 [###.......] ~18%
+Progress: v1.0 [##########] 100% | v1.1 [####......] ~30%
 
 ## Performance Metrics
 
@@ -24,16 +24,16 @@ Progress: v1.0 [##########] 100% | v1.1 [###.......] ~18%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 5
-- Average duration: 4min
-- Total execution time: 0.35 hours
+- Total plans completed: 6
+- Average duration: 4.2min
+- Total execution time: 0.42 hours
 
 **By Phase (v1.1):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
-| 7 - Two-Tier Time Wheel | 2/3 | 9min | 4.5min |
+| 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
 | 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
 | 10 - Backpressure | 0/? | -- | -- |
@@ -63,6 +63,8 @@ v1.1 architectural constraints:
 - [Phase 07]: JobStateSkipped added as terminal state with queued->skipped FSM transition for dispatch-time skip tracking
 - [Phase 07]: WheelConfig defaults: PromotionWindow=2m, DispatchQueueDepth=5000, RebalanceGracePeriod=45s, PromotionPollInterval=10s
 - [Phase 07]: TimeWheel uses Job.CreatedAt for FIFO slot ordering and promoted map for job ID dedup
+- [Phase 07]: RecoveryScanner interface defined in scheduler package to avoid circular import with dispatch
+- [Phase 07]: Materializer uses PromoterNotifier when non-nil, falls back to direct dispatcher for backward compat
 
 ### Pending Todos
 
@@ -82,5 +84,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-01-PLAN.md (Foundation Data Structures)
-Next step: Execute Phase 7 Plan 03 (WheelManager)
+Stopped at: Completed 07-03-PLAN.md (WheelManager and Integration)
+Next step: Plan Phase 8 (WebSocket Dispatch and Control Plane)
