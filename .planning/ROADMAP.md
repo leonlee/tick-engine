@@ -84,12 +84,12 @@ Plans:
   3. When a WebSocket connection drops, the executor reconnects automatically and the scheduler reassigns jobs only after reconnection
   4. Operator can pause/resume schedules and drain executors (stop new work, complete in-flight) via control commands pushed over WebSocket
   5. All control plane commands carry command_id, version, and TTL for idempotent delivery
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 08-01: TBD
-- [ ] 08-02: TBD
-- [ ] 08-03: TBD
+- [ ] 08-01-PLAN.md — WebSocket message protocol, auth, config, ExecutorHub, and ExecutorConn (TDD)
+- [ ] 08-02-PLAN.md — ExecutorClient with reconnect, hint handling, and result reporting (TDD)
+- [ ] 08-03-PLAN.md — Control plane (pause/resume/drain), Phase 8 metrics, and main.go integration
 
 ### Phase 9: DAG Runtime Resolution
 **Goal**: Jobs with upstream dependencies are held until their dependencies resolve, enabling multi-step workflows with configurable gate logic
