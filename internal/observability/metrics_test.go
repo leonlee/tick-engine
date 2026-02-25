@@ -144,7 +144,7 @@ func TestExtractVariableLabelsEmpty(t *testing.T) {
 }
 
 func TestAllDefinedMetricsUseAllowedLabels(t *testing.T) {
-	// Verify all 7 metric definitions use only labels from the allowlist.
+	// Verify all 11 metric definitions use only labels from the allowlist.
 	metrics := []struct {
 		name      string
 		collector prometheus.Collector
@@ -156,6 +156,10 @@ func TestAllDefinedMetricsUseAllowedLabels(t *testing.T) {
 		{"LeaseChurnTotal", LeaseChurnTotal},
 		{"QueueDepth", QueueDepth},
 		{"WebSocketConnections", WebSocketConnections},
+		{"TickDrift", TickDrift},
+		{"WheelSize", WheelSize},
+		{"PromotionLatency", PromotionLatency},
+		{"DispatchRecheckSkipped", DispatchRecheckSkipped},
 	}
 
 	for _, m := range metrics {

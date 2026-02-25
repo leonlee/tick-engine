@@ -16,6 +16,7 @@ func TestJobTransitionTo_ValidTransitions(t *testing.T) {
 		{"queued to running", JobStateQueued, JobStateRunning},
 		{"queued to cancelled", JobStateQueued, JobStateCancelled},
 		{"queued to paused", JobStateQueued, JobStatePaused},
+		{"queued to skipped", JobStateQueued, JobStateSkipped},
 		// From running
 		{"running to succeeded", JobStateRunning, JobStateSucceeded},
 		{"running to failed", JobStateRunning, JobStateFailed},
@@ -104,6 +105,7 @@ func TestJobTransitionTo_TerminalStates(t *testing.T) {
 		JobStateCancelled,
 		JobStateTimedOut,
 		JobStateDeadLettered,
+		JobStateSkipped,
 	}
 
 	for _, terminal := range terminalStates {

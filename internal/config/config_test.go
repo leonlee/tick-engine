@@ -611,6 +611,84 @@ func TestValidate_PowerOfTwo(t *testing.T) {
 	}
 }
 
+func TestLoad_WheelConfigDefaults(t *testing.T) {
+	tomlContent := `
+[db]
+url = "postgres://localhost/db"
+`
+	path := writeTempTOML(t, tomlContent)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Wheel.PromotionWindow != 2*time.Minute {
+		t.Errorf("Wheel.PromotionWindow = %s, want default 2m", cfg.Wheel.PromotionWindow)
+	}
+	if cfg.Wheel.DispatchQueueDepth != 5000 {
+		t.Errorf("Wheel.DispatchQueueDepth = %d, want default 5000", cfg.Wheel.DispatchQueueDepth)
+	}
+	if cfg.Wheel.RebalanceGracePeriod != 45*time.Second {
+		t.Errorf("Wheel.RebalanceGracePeriod = %s, want default 45s", cfg.Wheel.RebalanceGracePeriod)
+	}
+	if cfg.Wheel.PromotionPollInterval != 10*time.Second {
+		t.Errorf("Wheel.PromotionPollInterval = %s, want default 10s", cfg.Wheel.PromotionPollInterval)
+	}
+}
+
+func TestLoad_WheelConfigEnvOverride(t *testing.T) {
+	tomlContent := `
+[db]
+url = "postgres://localhost/db"
+`
+	path := writeTempTOML(t, tomlContent)
+
+	t.Setenv("TICK_WHEEL_PROMOTION_WINDOW", "5m")
+	t.Setenv("TICK_WHEEL_DISPATCH_QUEUE_DEPTH", "10000")
+	t.Setenv("TICK_WHEEL_REBALANCE_GRACE_PERIOD", "60s")
+	t.Setenv("TICK_WHEEL_PROMOTION_POLL_INTERVAL", "30s")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.Wheel.PromotionWindow != 5*time.Minute {
+		t.Errorf("Wheel.PromotionWindow = %s, want 5m (env override)", cfg.Wheel.PromotionWindow)
+	}
+	if cfg.Wheel.DispatchQueueDepth != 10000 {
+		t.Errorf("Wheel.DispatchQueueDepth = %d, want 10000 (env override)", cfg.Wheel.DispatchQueueDepth)
+	}
+	if cfg.Wheel.RebalanceGracePeriod != 60*time.Second {
+		t.Errorf("Wheel.RebalanceGracePeriod = %s, want 60s (env override)", cfg.Wheel.RebalanceGracePeriod)
+	}
+	if cfg.Wheel.PromotionPollInterval != 30*time.Second {
+		t.Errorf("Wheel.PromotionPollInterval = %s, want 30s (env override)", cfg.Wheel.PromotionPollInterval)
+	}
+}
+
+func TestEnvCallback_Wheel(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"TICK_WHEEL_PROMOTION_WINDOW", "wheel.promotion_window"},
+		{"TICK_WHEEL_DISPATCH_QUEUE_DEPTH", "wheel.dispatch_queue_depth"},
+		{"TICK_WHEEL_REBALANCE_GRACE_PERIOD", "wheel.rebalance_grace_period"},
+		{"TICK_WHEEL_PROMOTION_POLL_INTERVAL", "wheel.promotion_poll_interval"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := envCallback(tt.input)
+			if got != tt.want {
+				t.Errorf("envCallback(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoad_NodeIDAutoGeneration(t *testing.T) {
 	tomlContent := `
 [db]

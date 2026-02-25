@@ -167,6 +167,32 @@ var (
 		Name: "te_websocket_connections",
 		Help: "Number of active WebSocket connections (zero until Phase 8)",
 	})
+
+	// TickDrift tracks how far behind wall-clock the wheel tick is (seconds).
+	TickDrift = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_tick_drift_seconds",
+		Help: "Seconds the wheel tick is behind wall-clock time",
+	}, []string{"partition_id"})
+
+	// WheelSize tracks number of entries in the per-partition memory wheel.
+	WheelSize = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_wheel_size",
+		Help: "Number of entries in the per-partition memory wheel",
+	}, []string{"partition_id"})
+
+	// PromotionLatency tracks time taken to promote DB jobs into memory wheel.
+	PromotionLatency = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "te_promotion_latency_seconds",
+		Help:    "Time taken to promote DB jobs into memory wheel",
+		Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1},
+	}, []string{"partition_id"})
+
+	// DispatchRecheckSkipped counts jobs skipped at dispatch time because
+	// the schedule was no longer active (paused/cancelled after promotion).
+	DispatchRecheckSkipped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_dispatch_recheck_skipped_total",
+		Help: "Jobs skipped at dispatch time because schedule was no longer active",
+	}, []string{"tenant_id"})
 )
 
 // RegisterMetrics registers all metrics with the custom registry.
@@ -179,5 +205,9 @@ func RegisterMetrics(reg *Registry) {
 		LeaseChurnTotal,
 		QueueDepth,
 		WebSocketConnections,
+		TickDrift,
+		WheelSize,
+		PromotionLatency,
+		DispatchRecheckSkipped,
 	)
 }

@@ -26,6 +26,16 @@ type Config struct {
 	Server     ServerConfig     `koanf:"server"`
 	Ops        OpsConfig        `koanf:"ops"`
 	Dispatcher DispatcherConfig `koanf:"dispatcher"`
+	Wheel      WheelConfig      `koanf:"wheel"`
+}
+
+// WheelConfig holds per-partition time wheel settings.
+// Tick interval (1s) and slot count (60) are hardcoded per CONTEXT.md.
+type WheelConfig struct {
+	PromotionWindow       time.Duration `koanf:"promotion_window"`        // Default: 2m
+	DispatchQueueDepth    int           `koanf:"dispatch_queue_depth"`     // Default: 5000
+	RebalanceGracePeriod  time.Duration `koanf:"rebalance_grace_period"`   // Default: 45s
+	PromotionPollInterval time.Duration `koanf:"promotion_poll_interval"`  // Default: 10s
 }
 
 // OpsConfig holds observability/ops server settings.
@@ -148,7 +158,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -251,6 +261,20 @@ func (c *Config) applyDefaults() error {
 		c.Ops.Addr = ":9090"
 	}
 
+	// Wheel defaults
+	if c.Wheel.PromotionWindow == 0 {
+		c.Wheel.PromotionWindow = 2 * time.Minute
+	}
+	if c.Wheel.DispatchQueueDepth == 0 {
+		c.Wheel.DispatchQueueDepth = 5000
+	}
+	if c.Wheel.RebalanceGracePeriod == 0 {
+		c.Wheel.RebalanceGracePeriod = 45 * time.Second
+	}
+	if c.Wheel.PromotionPollInterval == 0 {
+		c.Wheel.PromotionPollInterval = 10 * time.Second
+	}
+
 	// Cluster defaults
 	if c.Cluster.BindAddr == "" {
 		c.Cluster.BindAddr = "127.0.0.1:7946"
@@ -312,6 +336,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Dispatcher.MaxConcurrentPerExecutor <= 0 {
 		errs = append(errs, fmt.Errorf("dispatcher.max_concurrent_per_executor must be > 0, got %d", c.Dispatcher.MaxConcurrentPerExecutor))
+	}
+
+	// Wheel validation
+	if c.Wheel.PromotionWindow <= 0 {
+		errs = append(errs, fmt.Errorf("wheel.promotion_window must be > 0, got %s", c.Wheel.PromotionWindow))
+	}
+	if c.Wheel.DispatchQueueDepth <= 0 {
+		errs = append(errs, fmt.Errorf("wheel.dispatch_queue_depth must be > 0, got %d", c.Wheel.DispatchQueueDepth))
+	}
+	if c.Wheel.RebalanceGracePeriod <= 0 {
+		errs = append(errs, fmt.Errorf("wheel.rebalance_grace_period must be > 0, got %s", c.Wheel.RebalanceGracePeriod))
+	}
+	if c.Wheel.PromotionPollInterval <= 0 {
+		errs = append(errs, fmt.Errorf("wheel.promotion_poll_interval must be > 0, got %s", c.Wheel.PromotionPollInterval))
 	}
 
 	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
