@@ -10,9 +10,9 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 6 of 12 (Observability Foundation) -- first phase of v1.1
-Plan: 2 of 2
+Plan: 3 of 3
 Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 06-02 (Structured Logging with Context Correlation)
+Last activity: 2026-02-25 -- Completed 06-03 (Recovery Scanner partition_id Correlation)
 
 Progress: v1.0 [##########] 100% | v1.1 [##........] ~10%
 
@@ -24,15 +24,15 @@ Progress: v1.0 [##########] 100% | v1.1 [##........] ~10%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 2
-- Average duration: 6min
-- Total execution time: 0.18 hours
+- Total plans completed: 3
+- Average duration: 4min
+- Total execution time: 0.20 hours
 
 **By Phase (v1.1):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 6 - Observability Foundation | 2/2 | 11min | 6min |
+| 6 - Observability Foundation | 3/3 | 12min | 4min |
 | 7 - Two-Tier Time Wheel | 0/? | -- | -- |
 | 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
@@ -57,6 +57,7 @@ v1.1 architectural constraints:
 - Context-based logging via WithCorrelation + LogFromContext pattern for correlation propagation
 - Hot-path at DEBUG level, cold-path at INFO level per CONTEXT.md guidance
 - QueueDepth gauge incremented in materializer, decremented in dispatcher (approximate, converges on restart)
+- [Phase 06]: partition_id added at per-job level in recovery scanner since scanner handles multiple partitions simultaneously
 
 ### Pending Todos
 
@@ -76,5 +77,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-02-PLAN.md (Structured Logging with Context Correlation)
+Stopped at: Completed 06-03-PLAN.md (Recovery Scanner partition_id Correlation - gap closure)
 Next step: Plan and execute Phase 7 (Two-Tier Time Wheel)
