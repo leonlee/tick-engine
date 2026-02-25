@@ -28,13 +28,13 @@ func (m *mockStateChecker) IsScheduleActive(ctx context.Context, scheduleID stri
 	return true, nil
 }
 
-type mockJobSkipper struct {
+type trackingJobSkipper struct {
 	mu      sync.Mutex
 	skipped []string
 	skipFn  func(ctx context.Context, jobID, scheduleID string) error
 }
 
-func (m *mockJobSkipper) SkipJob(ctx context.Context, jobID, scheduleID string) error {
+func (m *trackingJobSkipper) SkipJob(ctx context.Context, jobID, scheduleID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.skipped = append(m.skipped, jobID)
@@ -116,7 +116,7 @@ func TestWheelManager_OnPartitionAcquired_CreatesWheelAndStartsTick(t *testing.T
 		},
 		store,
 		&mockStateChecker{},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		recovery,
 		testLogger(),
@@ -175,7 +175,7 @@ func TestWheelManager_OnPartitionLost_CancelsAndClears(t *testing.T) {
 		},
 		store,
 		&mockStateChecker{},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -248,7 +248,7 @@ func TestWheelManager_RunTick_FiresEntries(t *testing.T) {
 				return true, nil
 			},
 		},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -318,7 +318,7 @@ func TestWheelManager_RunTick_StopsWhenNotOwned(t *testing.T) {
 		},
 		store,
 		&mockStateChecker{},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -356,7 +356,7 @@ func TestWheelManager_RunTick_StopsWhenNotOwned(t *testing.T) {
 // TestWheelManager_DispatchEntry_SkipsInactiveSchedule verifies that jobs from
 // paused/cancelled schedules are skipped at dispatch time.
 func TestWheelManager_DispatchEntry_SkipsInactiveSchedule(t *testing.T) {
-	skipper := &mockJobSkipper{}
+	skipper := &trackingJobSkipper{}
 	dq := NewDispatchQueue(100)
 
 	wm := NewWheelManager(makeWheelManagerConfig(),
@@ -378,8 +378,9 @@ func TestWheelManager_DispatchEntry_SkipsInactiveSchedule(t *testing.T) {
 
 	// Verify job was skipped.
 	skipper.mu.Lock()
-	skipped := skipper.skipped
+	skippedList := skipper.skipped
 	skipper.mu.Unlock()
+	skipped := skippedList
 
 	if len(skipped) != 1 {
 		t.Fatalf("expected 1 skipped job, got %d", len(skipped))
@@ -407,7 +408,7 @@ func TestWheelManager_DispatchEntry_PushesActiveSchedule(t *testing.T) {
 				return true, nil
 			},
 		},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -443,7 +444,7 @@ func TestWheelManager_DispatchEntry_HandlesFullQueue(t *testing.T) {
 				return true, nil
 			},
 		},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -494,7 +495,7 @@ func TestWheelManager_NotifyPromotion_TriggersPromoter(t *testing.T) {
 		},
 		store,
 		&mockStateChecker{},
-		&mockJobSkipper{},
+		&trackingJobSkipper{},
 		dq,
 		&mockRecoveryScanner{},
 		testLogger(),
@@ -587,7 +588,7 @@ func TestWheelManager_PromotionEntryToWheelEntry(t *testing.T) {
 // errors cause the job to be skipped (left for recovery).
 func TestWheelManager_DispatchEntry_StateCheckError(t *testing.T) {
 	dq := NewDispatchQueue(100)
-	skipper := &mockJobSkipper{}
+	skipper := &trackingJobSkipper{}
 
 	wm := NewWheelManager(makeWheelManagerConfig(),
 		&mockPartitionOwner{},
@@ -608,8 +609,9 @@ func TestWheelManager_DispatchEntry_StateCheckError(t *testing.T) {
 
 	// On error, job should NOT be skipped (left for recovery) and NOT dispatched.
 	skipper.mu.Lock()
-	skippedCount := len(skipper.skipped)
+	skipCount := len(skipper.skipped)
 	skipper.mu.Unlock()
+	skippedCount := skipCount
 	if skippedCount != 0 {
 		t.Errorf("expected 0 skipped jobs on error, got %d", skippedCount)
 	}
