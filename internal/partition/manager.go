@@ -54,6 +54,13 @@ type LeaseManager interface {
 	LeaseReleaser
 }
 
+// PartitionChangeListener receives callbacks when partitions are acquired or lost.
+// Implemented by scheduler.WheelManager to manage per-partition wheel lifecycle.
+type PartitionChangeListener interface {
+	OnPartitionAcquired(ctx context.Context, partitionID int)
+	OnPartitionLost(partitionID int)
+}
+
 // PartitionRing abstracts the consistent hashing ring for testing.
 type PartitionRing interface {
 	PartitionsForNode(nodeID string) []int
@@ -63,16 +70,22 @@ type PartitionRing interface {
 // It determines which partitions to own (via Ring), acquires them (via LeaseStore),
 // renews them periodically, and releases them on shutdown.
 type Manager struct {
-	nodeID string
-	ring   PartitionRing
-	store  LeaseManager
-	cfg    ManagerConfig
-	logger *slog.Logger
+	nodeID   string
+	ring     PartitionRing
+	store    LeaseManager
+	cfg      ManagerConfig
+	logger   *slog.Logger
+	listener PartitionChangeListener // optional, nil-safe
 
 	mu     sync.RWMutex
 	owned  map[int]ownedLease // partitionID -> lease info
 	stopCh chan struct{}
 	doneCh chan struct{}
+}
+
+// SetPartitionChangeListener registers a callback for partition lifecycle events.
+func (m *Manager) SetPartitionChangeListener(listener PartitionChangeListener) {
+	m.listener = listener
 }
 
 // NewManager creates a new lease lifecycle manager.
@@ -138,7 +151,16 @@ func (m *Manager) Stop(ctx context.Context) error {
 	// 2. Wait for goroutine to exit.
 	<-m.doneCh
 
-	// 3. Release all leases immediately (per CONTEXT.md graceful shutdown).
+	// 3. Notify listener of all owned partitions being lost before releasing leases.
+	if m.listener != nil {
+		m.mu.RLock()
+		for pid := range m.owned {
+			m.listener.OnPartitionLost(pid)
+		}
+		m.mu.RUnlock()
+	}
+
+	// 4. Release all leases immediately (per CONTEXT.md graceful shutdown).
 	// Count owned partitions before release for metric tracking.
 	m.mu.RLock()
 	releasedCount := len(m.owned)
@@ -292,6 +314,7 @@ func (m *Manager) renewCycle() {
 
 	// 3. Check for partitions that were in owned but NOT in RenewAll result.
 	// These have expired. Remove from owned map.
+	var expiredPIDs []int
 	for pid := range m.owned {
 		if _, ok := renewed[pid]; !ok {
 			m.logger.Warn("partition lease expired, removing from owned",
@@ -300,6 +323,7 @@ func (m *Manager) renewCycle() {
 			)
 			delete(m.owned, pid)
 			observability.LeaseChurnTotal.WithLabelValues("expired").Inc()
+			expiredPIDs = append(expiredPIDs, pid)
 		}
 	}
 
@@ -309,6 +333,7 @@ func (m *Manager) renewCycle() {
 	// stop tracking them (remove from owned) and do NOT call Release. They
 	// will expire naturally via TTL.
 	targetSet := m.targetPartitionSet()
+	var rebalancedPIDs []int
 	for pid := range m.owned {
 		if _, isTarget := targetSet[pid]; !isTarget {
 			m.logger.Info("partition no longer targets this node, stopping renewal (passive rebalance)",
@@ -317,10 +342,21 @@ func (m *Manager) renewCycle() {
 			)
 			delete(m.owned, pid)
 			observability.LeaseChurnTotal.WithLabelValues("released").Inc()
+			rebalancedPIDs = append(rebalancedPIDs, pid)
 		}
 	}
 
 	m.mu.Unlock()
+
+	// Notify listener of lost partitions (outside lock to avoid deadlock).
+	if m.listener != nil {
+		for _, pid := range expiredPIDs {
+			m.listener.OnPartitionLost(pid)
+		}
+		for _, pid := range rebalancedPIDs {
+			m.listener.OnPartitionLost(pid)
+		}
+	}
 
 	// 5. Attempt to acquire new target partitions not yet owned.
 	m.acquireTargetPartitions(ctx)
@@ -369,6 +405,11 @@ func (m *Manager) acquireTargetPartitions(ctx context.Context) {
 		m.mu.Unlock()
 		observability.LeaseChurnTotal.WithLabelValues("acquired").Inc()
 		acquired++
+
+		// Notify listener of partition acquisition (non-blocking, in goroutine).
+		if m.listener != nil {
+			go m.listener.OnPartitionAcquired(ctx, pid)
+		}
 	}
 
 	if acquired > 0 || failed > 0 {
