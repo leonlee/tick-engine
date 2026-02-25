@@ -136,6 +136,7 @@ func (rs *RecoveryScanner) failStaleRunningJobs(ctx context.Context, partitionID
 				slog.String("tenant_id", job.TenantID.String()),
 				slog.String("schedule_id", job.ScheduleID.String()),
 				slog.String("job_id", job.ID.String()),
+				slog.Int("partition_id", job.PartitionID),
 			)
 			jobLogger := observability.LogFromContext(jobCtx)
 
@@ -195,8 +196,15 @@ func (rs *RecoveryScanner) reDispatchQueuedJobs(ctx context.Context, partitionID
 		}
 
 		for _, job := range claimed {
+			// Per-job correlation context.
+			jobCtx := observability.WithCorrelation(ctx,
+				slog.String("tenant_id", job.TenantID.String()),
+				slog.String("schedule_id", job.ScheduleID.String()),
+				slog.String("job_id", job.ID.String()),
+				slog.Int("partition_id", job.PartitionID),
+			)
 			// Dispatch each claimed job. The Dispatcher will handle execution.
-			rs.dispatcher.Dispatch(ctx, DispatchRequest{
+			rs.dispatcher.Dispatch(jobCtx, DispatchRequest{
 				Job:        job,
 				HandlerRef: job.HandlerRef,
 			})
