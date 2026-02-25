@@ -82,7 +82,8 @@ Key observations from v1.0:
 
 - **Language:** Go — chosen for concurrency primitives and infrastructure ecosystem fit
 - **Storage:** PostgreSQL — relational DB for durability, querying, and transactional guarantees
-- **Transport:** WebSocket — persistent connections between service and executors (Phase 7)
+- **Transport:** WebSocket — persistent connections between service and executors (Phase 8)
+- **Executor model:** Stateless — executors never touch DB, scheduler owns all DB interaction
 - **Throughput:** ~1000 QPS per node with horizontal scale-out
 - **Tick Resolution:** 1-second granularity for the memory time wheel
 - **Delivery:** At-least-once; exactly-once effects via idempotent handlers
@@ -93,7 +94,9 @@ Key observations from v1.0:
 |----------|-----------|---------|
 | Go as implementation language | Strong concurrency, infra ecosystem, performance | ✓ Good — 17.8k LOC, clean interfaces |
 | PostgreSQL over pluggable storage | Simplicity, ACID transactions, avoid abstraction cost | ✓ Good — pgx/pgxpool, dual pools |
-| WebSocket over gRPC | Simpler, HTTP-compatible, sufficient for push-hint pattern | — Pending (Phase 7) |
+| WebSocket over gRPC | Simpler, HTTP-compatible, sufficient for push-hint pattern | — Pending (Phase 8) |
+| Stateless executors (no DB access) | Simpler executor model, scheduler owns all DB interaction, executors are pure workers | — Pending (Phase 8) |
+| gorilla/websocket over coder/websocket | Battle-tested (K8s, Grafana, ArgoCD), unarchived, serialized write-pump eliminates concurrent-write concern | — Pending (Phase 8) |
 | Two-tier time wheel (memory + DB) | Balances performance with simplicity, avoids Redis dependency | — Pending (Phase 6) |
 | Per-partition wheels (not per-node) | Clean ownership isolation, simpler rebalance reasoning | — Pending (Phase 6) |
 | 1-second tick resolution | Sufficient for use cases, avoids sub-second complexity | — Pending (Phase 6) |
@@ -109,4 +112,4 @@ Key observations from v1.0:
 | Passive rebalancing (TTL expiry) | Avoid explicit release calls, simpler shutdown | ✓ Good — natural partition handoff |
 
 ---
-*Last updated: 2026-02-24 after v1.1 milestone started*
+*Last updated: 2026-02-25 after v1.1 requirements and roadmap defined*
