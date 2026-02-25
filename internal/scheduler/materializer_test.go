@@ -195,6 +195,7 @@ func TestMaterializer_NoOwnedPartitions(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -237,6 +238,7 @@ func TestMaterializer_NoDueSchedules(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -300,6 +302,7 @@ func TestMaterializer_BasicCronMaterialization(t *testing.T) {
 		jobWriter,
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -380,6 +383,7 @@ func TestMaterializer_MisfireSkip(t *testing.T) {
 		jobWriter,
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -446,6 +450,7 @@ func TestMaterializer_MisfireClamp(t *testing.T) {
 		jobWriter,
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -520,6 +525,7 @@ func TestMaterializer_DuplicateOccurrence(t *testing.T) {
 		jobWriter,
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -597,6 +603,7 @@ func TestMaterializer_OneTimeCompletion(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return mTx, nil }},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -636,6 +643,7 @@ func TestMaterializer_StalePartition(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -662,6 +670,7 @@ func TestMaterializer_StopCleanly(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -730,6 +739,7 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 		&mockJobWriter{},
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
+		nil, // no notifier in tests
 		testLogger(),
 	)
 
@@ -789,7 +799,8 @@ func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil,
+		nil, // no dispatcher
+		nil, // no notifier
 		testLogger(),
 	)
 

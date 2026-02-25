@@ -168,6 +168,39 @@ func main() {
 	}, cfg.Dispatcher.RecoveryScanInterval)
 	logger.Info("recovery scanner started")
 
+	// 6.6 Two-tier time wheel system
+	// DispatchQueue decouples wheel timing from executor availability.
+	dispatchQueue := scheduler.NewDispatchQueue(cfg.Wheel.DispatchQueueDepth)
+
+	// PromotionRepository implements PromotionStore, ScheduleStateChecker, and JobSkipper.
+	promotionRepo := repository.NewPromotionRepository(pools.General)
+
+	// WheelManager creates per-partition wheels, runs tick goroutines, and
+	// performs dispatch-time DB re-checks before pushing to dispatch queue.
+	wheelMgr := scheduler.NewWheelManager(scheduler.WheelManagerConfig{
+		PromotionWindow:       cfg.Wheel.PromotionWindow,
+		DispatchQueueDepth:    cfg.Wheel.DispatchQueueDepth,
+		RebalanceGracePeriod:  cfg.Wheel.RebalanceGracePeriod,
+		PromotionPollInterval: cfg.Wheel.PromotionPollInterval,
+	}, manager, promotionRepo, promotionRepo, promotionRepo, dispatchQueue, recoveryScanner, logger)
+
+	// Register WheelManager as partition change listener so it receives
+	// OnPartitionAcquired/OnPartitionLost callbacks from the lease manager.
+	manager.SetPartitionChangeListener(wheelMgr)
+
+	// Dispatch queue drain goroutine: reads DispatchItems from the queue
+	// and converts them to dispatch.DispatchRequest for the Dispatcher.
+	go func() {
+		for item := range dispatchQueue.Chan() {
+			dispatcher.Dispatch(ctx, dispatch.DispatchRequest{
+				Job:         item.Job,
+				RetryConfig: item.RetryConfig,
+				HandlerRef:  item.HandlerRef,
+			})
+		}
+	}()
+	logger.Info("wheel manager created, dispatch queue drain started")
+
 	// 7. API dependencies + router (general pool for repositories)
 	ready := &atomic.Bool{}
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
@@ -186,14 +219,15 @@ func main() {
 	logger.Info("router ready")
 
 	// 7.5 Materializer (data plane -- processes owned partitions)
-	// Materializer hands off created jobs to the Dispatcher after commit.
+	// Phase 7: Materializer notifies wheelMgr (PromoterNotifier) after job creation.
+	// Jobs flow: materializer -> DB -> promoter -> wheel -> dispatch queue -> dispatcher.
 	occRepo := repository.NewOccurrenceRepository(pools.General)
 	materializer := scheduler.NewMaterializer(scheduler.MaterializerConfig{
 		TickSize:         cfg.Scheduler.TickSize,
 		BatchSize:        cfg.Scheduler.BatchSize,
 		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
 		MaxCatchupWindow: 24 * time.Hour,
-	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, logger)
+	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, logger)
 
 	go func() {
 		if err := materializer.Run(ctx); err != nil && err != context.Canceled {
@@ -235,7 +269,7 @@ func main() {
 	logger.Info("application ready")
 
 	// 10. Wait for signal + graceful shutdown
-	// Order: HTTP -> Materializer -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
+	// Order: HTTP -> Ops -> Materializer -> WheelManager -> (drain dispatch queue) -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
 	<-sigCh
 	logger.Info("shutdown signal received")
 
@@ -254,9 +288,14 @@ func main() {
 	}
 	logger.Info("ops server stopped")
 
-	// Stop Materializer (stop producing new jobs for the Dispatcher).
+	// Stop Materializer (stop producing new jobs).
 	materializer.Stop()
 	logger.Info("materializer stopped")
+
+	// Stop WheelManager (stops all tick goroutines, closes dispatch queue).
+	// Must stop before Dispatcher so all queued items are drained.
+	wheelMgr.Stop(shutdownCtx)
+	logger.Info("wheel manager stopped")
 
 	// Stop Dispatcher (drain in-flight jobs, cancel active contexts).
 	dispatcher.Stop(shutdownCtx)
