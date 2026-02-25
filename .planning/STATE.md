@@ -10,9 +10,9 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 8 of 12 (WebSocket Dispatch and Control Plane)
-Plan: 2 of 3
+Plan: 3 of 3
 Status: In Progress
-Last activity: 2026-02-25 -- Completed 08-01-PLAN.md (WebSocket Infrastructure)
+Last activity: 2026-02-25 -- Completed 08-02-PLAN.md (Executor Client)
 
 Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 7
-- Average duration: 4.3min
-- Total execution time: 0.47 hours
+- Total plans completed: 8
+- Average duration: 4.1min
+- Total execution time: 0.50 hours
 
 **By Phase (v1.1):**
 
@@ -34,7 +34,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 |-------|-------|-------|----------|
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
-| 8 - WebSocket Dispatch and Control Plane | 1/3 | 5min | 5min |
+| 8 - WebSocket Dispatch and Control Plane | 2/3 | 8min | 4min |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
@@ -68,6 +68,9 @@ v1.1 architectural constraints:
 - [Phase 08]: ResultHandler interface decouples hub from persistence layer; executor declares identity in Register, not token
 - [Phase 08]: Grace period timer events flow through hub channel to prevent race with reconnect registration
 - [Phase 07]: Materializer uses PromoterNotifier when non-nil, falls back to direct dispatcher for backward compat
+- [Phase 08]: Non-blocking semaphore acquire for instant hint rejection at capacity; command dedup map with 10min expiry
+- [Phase 08]: Client reconnect uses exponential backoff (1s start, 2x, 30s cap) with random jitter [0, backoff/2)
+- [Phase 08]: TTLSeconds=0 treated as infinite TTL (never expired) for control commands
 
 ### Pending Todos
 
@@ -87,5 +90,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 08-01-PLAN.md (WebSocket Infrastructure)
-Next step: Execute 08-02-PLAN.md (Executor Client)
+Stopped at: Completed 08-02-PLAN.md (Executor Client)
+Next step: Execute 08-03-PLAN.md (Control Plane REST API)
