@@ -5,16 +5,16 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 6 - Observability Foundation
+**Current focus:** Phase 7 - Two-Tier Time Wheel
 
 ## Current Position
 
-Phase: 6 of 12 (Observability Foundation) -- first phase of v1.1
-Plan: 3 of 3
-Status: Phase Complete
-Last activity: 2026-02-25 -- Completed 06-03 (Recovery Scanner partition_id Correlation)
+Phase: 7 of 12 (Two-Tier Time Wheel)
+Plan: 2 of 3
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 07-02 (Promotion Pipeline)
 
-Progress: v1.0 [##########] 100% | v1.1 [##........] ~10%
+Progress: v1.0 [##########] 100% | v1.1 [###.......] ~15%
 
 ## Performance Metrics
 
@@ -24,16 +24,16 @@ Progress: v1.0 [##########] 100% | v1.1 [##........] ~10%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 3
+- Total plans completed: 4
 - Average duration: 4min
-- Total execution time: 0.20 hours
+- Total execution time: 0.27 hours
 
 **By Phase (v1.1):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
-| 7 - Two-Tier Time Wheel | 0/? | -- | -- |
+| 7 - Two-Tier Time Wheel | 1/3 | 4min | 4min |
 | 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
 | 10 - Backpressure | 0/? | -- | -- |
@@ -58,6 +58,9 @@ v1.1 architectural constraints:
 - Hot-path at DEBUG level, cold-path at INFO level per CONTEXT.md guidance
 - QueueDepth gauge incremented in materializer, decremented in dispatcher (approximate, converges on restart)
 - [Phase 06]: partition_id added at per-job level in recovery scanner since scanner handles multiple partitions simultaneously
+- [Phase 07]: PromotionEntry defined in repository package (not scheduler) to avoid circular imports, following DueSchedule pattern
+- [Phase 07]: Promoter returns PromotionEntry slices via Promote() -- decoupled from TimeWheel for WheelManager integration
+- [Phase 07]: JobStateSkipped added as terminal state with queued->skipped FSM transition for dispatch-time skip tracking
 
 ### Pending Todos
 
@@ -77,5 +80,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 06-03-PLAN.md (Recovery Scanner partition_id Correlation - gap closure)
-Next step: Plan and execute Phase 7 (Two-Tier Time Wheel)
+Stopped at: Completed 07-02-PLAN.md (Promotion Pipeline)
+Next step: Execute Phase 7 Plan 03 (WheelManager)
