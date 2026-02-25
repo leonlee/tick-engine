@@ -5,16 +5,16 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 8 - WebSocket Dispatch and Control Plane
+**Current focus:** Phase 9 - DAG Runtime Resolution
 
 ## Current Position
 
-Phase: 8 of 12 (WebSocket Dispatch and Control Plane)
-Plan: 3 of 3
-Status: In Progress
-Last activity: 2026-02-25 -- Completed 08-02-PLAN.md (Executor Client)
+Phase: 9 of 12 (DAG Runtime Resolution)
+Plan: 0 of ?
+Status: Phase 8 Complete
+Last activity: 2026-02-25 -- Completed 08-03-PLAN.md (Control Plane REST API)
 
-Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
+Progress: v1.0 [##########] 100% | v1.1 [######....] ~50%
 
 ## Performance Metrics
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 8
-- Average duration: 4.1min
-- Total execution time: 0.50 hours
+- Total plans completed: 9
+- Average duration: 4.0min
+- Total execution time: 0.55 hours
 
 **By Phase (v1.1):**
 
@@ -34,7 +34,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 |-------|-------|-------|----------|
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
-| 8 - WebSocket Dispatch and Control Plane | 2/3 | 8min | 4min |
+| 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
@@ -71,6 +71,9 @@ v1.1 architectural constraints:
 - [Phase 08]: Non-blocking semaphore acquire for instant hint rejection at capacity; command dedup map with 10min expiry
 - [Phase 08]: Client reconnect uses exponential backoff (1s start, 2x, 30s cap) with random jitter [0, backoff/2)
 - [Phase 08]: TTLSeconds=0 treated as infinite TTL (never expired) for control commands
+- [Phase 08]: CommandHub interface decouples control package from concrete ExecutorHub (dependency inversion)
+- [Phase 08]: Dispatch queue drain routes through ExecutorHub, falls back to in-process dispatcher if no WS executors
+- [Phase 08]: wsResultHandler bridges WS results to same transactional DB path as in-process dispatcher
 
 ### Pending Todos
 
@@ -90,5 +93,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 08-02-PLAN.md (Executor Client)
-Next step: Execute 08-03-PLAN.md (Control Plane REST API)
+Stopped at: Completed 08-03-PLAN.md (Control Plane REST API) -- Phase 8 complete
+Next step: Plan Phase 9 (DAG Runtime Resolution)

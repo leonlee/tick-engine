@@ -36,9 +36,9 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### Control Plane (CTRL)
 
-- [ ] **CTRL-01**: Operator can pause and resume schedules via commands pushed over WebSocket
-- [ ] **CTRL-02**: Operator can drain an executor (stop new work, complete in-flight) via command
-- [ ] **CTRL-03**: All control plane commands carry command_id, version, and TTL for idempotent delivery
+- [x] **CTRL-01**: Operator can pause and resume schedules via commands pushed over WebSocket
+- [x] **CTRL-02**: Operator can drain an executor (stop new work, complete in-flight) via command
+- [x] **CTRL-03**: All control plane commands carry command_id, version, and TTL for idempotent delivery
 
 ### Observability (OBSV)
 
@@ -121,9 +121,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | BKPR-01 | Phase 10 | Pending |
 | BKPR-02 | Phase 10 | Pending |
 | BKPR-03 | Phase 10 | Pending |
-| CTRL-01 | Phase 8 | Pending |
-| CTRL-02 | Phase 8 | Pending |
-| CTRL-03 | Phase 8 | Pending |
+| CTRL-01 | Phase 8 | Complete |
+| CTRL-02 | Phase 8 | Complete |
+| CTRL-03 | Phase 8 | Complete |
 | OBSV-01 | Phase 6 | Complete |
 | OBSV-02 | Phase 6 | Complete |
 | OBSV-03 | Phase 6 | Complete |
