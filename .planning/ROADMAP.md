@@ -67,12 +67,12 @@ Plans:
   2. DB minute-buckets are promoted into the memory wheel based on a configurable lookahead window (default 2 minutes)
   3. After a partition rebalance, the new owner rebuilds its memory wheel from DB and reconciles in-flight jobs using misfire policies -- no jobs are lost or double-fired
   4. A paused or cancelled schedule that was already promoted into the wheel does not fire (mandatory DB re-check before dispatch)
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 07-01: TBD
-- [ ] 07-02: TBD
-- [ ] 07-03: TBD
+- [ ] 07-01-PLAN.md — TimeWheel data structure, DispatchQueue, WheelConfig, metrics, and job skipped state (TDD)
+- [ ] 07-02-PLAN.md — Promoter DB-to-wheel pipeline, PromotionRepository, and ScheduleStateChecker (TDD)
+- [ ] 07-03-PLAN.md — WheelManager integration, materializer notification, partition lifecycle, and main.go wiring
 
 ### Phase 8: WebSocket Dispatch and Control Plane
 **Goal**: Executors receive job dispatch hints over persistent WebSocket connections and operators control the system via push commands -- executors are stateless and never touch DB
