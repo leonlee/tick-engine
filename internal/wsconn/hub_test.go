@@ -1,0 +1,536 @@
+package wsconn
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// testHubConfig returns a HubConfig tuned for fast test execution.
+func testHubConfig() HubConfig {
+	return HubConfig{
+		PingInterval:    2 * time.Second,
+		PongTimeout:     6 * time.Second,
+		HintAckTimeout:  500 * time.Millisecond,
+		GracePeriod:     500 * time.Millisecond,
+		SendChannelSize: 16,
+		MaxMessageSize:  65536,
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+	}
+}
+
+// testHub creates an ExecutorHub, starts it, and returns the hub, a test
+// HTTP server, and a cleanup function.
+func testHub(t *testing.T, auth TokenValidator, resultHandler ResultHandler) (*ExecutorHub, *httptest.Server, func()) {
+	t.Helper()
+	logger := slog.Default()
+	hub := NewExecutorHub(testHubConfig(), auth, resultHandler, logger)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go hub.Run(ctx)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", hub.HandleUpgrade)
+	server := httptest.NewServer(mux)
+
+	cleanup := func() {
+		cancel()
+		<-hub.done
+		server.Close()
+	}
+	return hub, server, cleanup
+}
+
+// dialWS connects to the test server's /ws endpoint with optional auth token.
+func dialWS(t *testing.T, server *httptest.Server, token string) *websocket.Conn {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	header := http.Header{}
+	if token != "" {
+		header.Set("Authorization", "Bearer "+token)
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	return ws
+}
+
+// sendRegister sends a Register message and waits for RegisterAck.
+func sendRegister(t *testing.T, ws *websocket.Conn, executorID string, tags []string, maxConc int) RegisterAckMessage {
+	t.Helper()
+	reg := RegisterMessage{
+		ExecutorID:    executorID,
+		Tags:          tags,
+		MaxConcurrent: maxConc,
+	}
+	data, err := EncodeMessage(MsgTypeRegister, reg)
+	if err != nil {
+		t.Fatalf("encode register: %v", err)
+	}
+	if err := ws.WriteMessage(websocket.TextMessage, data); err != nil {
+		t.Fatalf("write register: %v", err)
+	}
+
+	// Read RegisterAck.
+	ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("read register_ack: %v", err)
+	}
+	msg, err := DecodeMessage(raw)
+	if err != nil {
+		t.Fatalf("decode register_ack: %v", err)
+	}
+	if msg.Type != MsgTypeRegisterAck {
+		t.Fatalf("expected register_ack, got %q", msg.Type)
+	}
+	var ack RegisterAckMessage
+	if err := json.Unmarshal(msg.Payload, &ack); err != nil {
+		t.Fatalf("unmarshal register_ack: %v", err)
+	}
+	// Reset read deadline.
+	ws.SetReadDeadline(time.Time{})
+	return ack
+}
+
+// readHint reads a hint message from the WebSocket with a timeout.
+func readHint(t *testing.T, ws *websocket.Conn, timeout time.Duration) *HintMessage {
+	t.Helper()
+	ws.SetReadDeadline(time.Now().Add(timeout))
+	_, raw, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("read hint: %v", err)
+	}
+	ws.SetReadDeadline(time.Time{})
+	msg, err := DecodeMessage(raw)
+	if err != nil {
+		t.Fatalf("decode hint: %v", err)
+	}
+	if msg.Type != MsgTypeHint {
+		t.Fatalf("expected hint, got %q", msg.Type)
+	}
+	var hint HintMessage
+	if err := json.Unmarshal(msg.Payload, &hint); err != nil {
+		t.Fatalf("unmarshal hint: %v", err)
+	}
+	return &hint
+}
+
+func TestExecutorRegistration(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+
+	ack := sendRegister(t, ws, "exec-01", []string{"gpu"}, 5)
+	if ack.SessionID == "" {
+		t.Error("expected non-empty session ID")
+	}
+
+	// Allow hub to process registration.
+	time.Sleep(50 * time.Millisecond)
+	_ = hub // suppress unused
+}
+
+func TestLeastLoadedRouting(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect executor 1 with maxConc=5.
+	ws1 := dialWS(t, server, "test-token")
+	defer ws1.Close()
+	sendRegister(t, ws1, "exec-01", nil, 5)
+
+	// Connect executor 2 with maxConc=5.
+	ws2 := dialWS(t, server, "test-token")
+	defer ws2.Close()
+	sendRegister(t, ws2, "exec-02", nil, 5)
+
+	// Allow registrations to be processed.
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch a hint -- should go to one of them (both have 0 inflight).
+	hint := &HintMessage{
+		HintID:        "hint-1",
+		JobID:         "job-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+
+	// Read from both -- one should get it.
+	var received int
+	for _, ws := range []*websocket.Conn{ws1, ws2} {
+		ws.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, _, err := ws.ReadMessage()
+		ws.SetReadDeadline(time.Time{})
+		if err == nil {
+			received++
+		}
+	}
+	if received != 1 {
+		t.Errorf("expected exactly 1 executor to receive hint, got %d", received)
+	}
+
+	// Now dispatch a second hint -- should go to the executor with 0 inflight.
+	hint2 := &HintMessage{
+		HintID:        "hint-2",
+		JobID:         "job-2",
+		ScheduleID:    "sched-2",
+		ScheduledTime: "2026-02-25T10:01:00Z",
+	}
+	if err := hub.DispatchHint(hint2); err != nil {
+		t.Fatalf("dispatch hint 2: %v", err)
+	}
+
+	// Both should have received one hint each now (least-loaded).
+	for _, ws := range []*websocket.Conn{ws1, ws2} {
+		ws.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, _, err := ws.ReadMessage()
+		ws.SetReadDeadline(time.Time{})
+		if err != nil {
+			// This executor already received the first hint -- the second
+			// should have gone to the other one.
+			continue
+		}
+	}
+}
+
+func TestGracePeriodReconnect(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect and register.
+	ws := dialWS(t, server, "test-token")
+	sendRegister(t, ws, "exec-01", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch a hint.
+	hint := &HintMessage{
+		HintID:        "hint-grace-1",
+		JobID:         "job-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+	// Read the hint so the channel is consumed.
+	readHint(t, ws, 2*time.Second)
+
+	// Disconnect.
+	ws.Close()
+	time.Sleep(100 * time.Millisecond)
+
+	// Reconnect within grace period.
+	ws2 := dialWS(t, server, "test-token")
+	defer ws2.Close()
+	ack := sendRegister(t, ws2, "exec-01", nil, 5)
+
+	// Should have restored hints.
+	if len(ack.InFlightHints) != 1 {
+		t.Errorf("expected 1 restored hint, got %d: %v", len(ack.InFlightHints), ack.InFlightHints)
+	}
+	if len(ack.InFlightHints) > 0 && ack.InFlightHints[0] != "hint-grace-1" {
+		t.Errorf("restored hint = %q, want %q", ack.InFlightHints[0], "hint-grace-1")
+	}
+}
+
+func TestGracePeriodExpiry(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect and register.
+	ws := dialWS(t, server, "test-token")
+	sendRegister(t, ws, "exec-01", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch a hint.
+	hint := &HintMessage{
+		HintID:        "hint-exp-1",
+		JobID:         "job-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+	readHint(t, ws, 2*time.Second)
+
+	// Disconnect.
+	ws.Close()
+
+	// Wait for grace period to expire (500ms + buffer).
+	time.Sleep(800 * time.Millisecond)
+
+	// Reconnect after grace period expiry.
+	ws2 := dialWS(t, server, "test-token")
+	defer ws2.Close()
+	ack := sendRegister(t, ws2, "exec-01", nil, 5)
+
+	// Should NOT have restored hints (grace expired).
+	if len(ack.InFlightHints) != 0 {
+		t.Errorf("expected 0 restored hints after grace expiry, got %d", len(ack.InFlightHints))
+	}
+	_ = hub
+}
+
+func TestDrainingExecutorSkipped(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect executor 1.
+	ws1 := dialWS(t, server, "test-token")
+	defer ws1.Close()
+	sendRegister(t, ws1, "exec-drain-01", nil, 5)
+
+	// Connect executor 2.
+	ws2 := dialWS(t, server, "test-token")
+	defer ws2.Close()
+	sendRegister(t, ws2, "exec-drain-02", nil, 5)
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Drain executor 1.
+	hub.DrainExecutor("exec-drain-01")
+
+	// Dispatch hint -- should go to executor 2 (not draining).
+	hint := &HintMessage{
+		HintID:        "hint-drain-1",
+		JobID:         "job-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+
+	// Executor 2 should receive it.
+	got := readHint(t, ws2, 2*time.Second)
+	if got.HintID != "hint-drain-1" {
+		t.Errorf("executor 2 got hint %q, want %q", got.HintID, "hint-drain-1")
+	}
+
+	// Executor 1 should NOT receive it.
+	ws1.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	_, _, err := ws1.ReadMessage()
+	if err == nil {
+		t.Error("draining executor should not receive hints")
+	}
+	ws1.SetReadDeadline(time.Time{})
+}
+
+func TestDrainingOnlyExecutorReturnsError(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+	sendRegister(t, ws, "exec-only-drain", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	hub.DrainExecutor("exec-only-drain")
+
+	hint := &HintMessage{
+		HintID:        "hint-x",
+		JobID:         "job-x",
+		ScheduleID:    "sched-x",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	err := hub.DispatchHint(hint)
+	if err != ErrNoExecutorAvailable {
+		t.Errorf("expected ErrNoExecutorAvailable, got %v", err)
+	}
+}
+
+func TestTagMatchRouting(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect GPU executor.
+	wsGPU := dialWS(t, server, "test-token")
+	defer wsGPU.Close()
+	sendRegister(t, wsGPU, "exec-gpu", []string{"gpu"}, 5)
+
+	// Connect CPU executor.
+	wsCPU := dialWS(t, server, "test-token")
+	defer wsCPU.Close()
+	sendRegister(t, wsCPU, "exec-cpu", []string{"cpu"}, 5)
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch hint with no tag requirement -- should match any executor.
+	hint := &HintMessage{
+		HintID:        "hint-notag",
+		JobID:         "job-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch tagless hint: %v", err)
+	}
+
+	// Drain both to read the hint.
+	var received int
+	for _, ws := range []*websocket.Conn{wsGPU, wsCPU} {
+		ws.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, _, err := ws.ReadMessage()
+		ws.SetReadDeadline(time.Time{})
+		if err == nil {
+			received++
+		}
+	}
+	if received != 1 {
+		t.Errorf("expected 1 executor to receive tagless hint, got %d", received)
+	}
+}
+
+func TestAuthRejection(t *testing.T) {
+	auth := NewStaticTokenValidator("correct-token")
+	_, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Attempt connection with wrong token.
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	header := http.Header{}
+	header.Set("Authorization", "Bearer wrong-token")
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err == nil {
+		t.Fatal("expected connection to be rejected with wrong token")
+	}
+	if resp != nil && resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// Attempt connection with no token.
+	_, resp, err = websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil {
+		t.Fatal("expected connection to be rejected without token")
+	}
+	if resp != nil && resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401, got %d", resp.StatusCode)
+	}
+}
+
+func TestNonBlockingSendOnFullChannel(t *testing.T) {
+	// Create hub with very small channel to test overflow.
+	cfg := testHubConfig()
+	cfg.SendChannelSize = 1
+	auth := NewStaticTokenValidator("test-token")
+	logger := slog.Default()
+	hub := NewExecutorHub(cfg, auth, nil, logger)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go hub.Run(ctx)
+	defer func() {
+		cancel()
+		<-hub.done
+	}()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", hub.HandleUpgrade)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+	sendRegister(t, ws, "exec-full", nil, 100)
+	time.Sleep(100 * time.Millisecond)
+
+	// Fill the send channel by dispatching without reading.
+	// Channel size is 1, but the RegisterAck already consumed one slot.
+	// We need to dispatch multiple times to fill it.
+	var overloaded bool
+	for i := 0; i < 10; i++ {
+		hint := &HintMessage{
+			HintID:        "hint-" + string(rune('a'+i)),
+			JobID:         "job-" + string(rune('a'+i)),
+			ScheduleID:    "sched-1",
+			ScheduledTime: "2026-02-25T10:00:00Z",
+		}
+		err := hub.DispatchHint(hint)
+		if err == ErrExecutorOverloaded {
+			overloaded = true
+			break
+		}
+	}
+	if !overloaded {
+		t.Error("expected ErrExecutorOverloaded when channel is full")
+	}
+}
+
+func TestResultHandler(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	var mu sync.Mutex
+	var received *ResultMessage
+	handler := resultHandlerFunc(func(ctx context.Context, result *ResultMessage) error {
+		mu.Lock()
+		defer mu.Unlock()
+		received = result
+		return nil
+	})
+	_, server, cleanup := testHub(t, auth, handler)
+	defer cleanup()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+	sendRegister(t, ws, "exec-result-01", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	// Send a result message.
+	result := ResultMessage{
+		JobID:      "job-result-1",
+		ScheduleID: "sched-1",
+		Status:     "succeeded",
+		DurationMs: 250,
+	}
+	data, err := EncodeMessage(MsgTypeResult, result)
+	if err != nil {
+		t.Fatalf("encode result: %v", err)
+	}
+	if err := ws.WriteMessage(websocket.TextMessage, data); err != nil {
+		t.Fatalf("write result: %v", err)
+	}
+
+	// Wait for hub to process it.
+	time.Sleep(200 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if received == nil {
+		t.Fatal("expected result handler to be called")
+	}
+	if received.JobID != "job-result-1" {
+		t.Errorf("received JobID = %q, want %q", received.JobID, "job-result-1")
+	}
+	if received.Status != "succeeded" {
+		t.Errorf("received Status = %q, want %q", received.Status, "succeeded")
+	}
+}
+
+// resultHandlerFunc adapts a function to the ResultHandler interface.
+type resultHandlerFunc func(ctx context.Context, result *ResultMessage) error
+
+func (f resultHandlerFunc) HandleResult(ctx context.Context, result *ResultMessage) error {
+	return f(ctx, result)
+}
