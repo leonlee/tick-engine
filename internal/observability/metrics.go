@@ -193,6 +193,41 @@ var (
 		Name: "te_dispatch_recheck_skipped_total",
 		Help: "Jobs skipped at dispatch time because schedule was no longer active",
 	}, []string{"tenant_id"})
+
+	// Phase 8 metrics: WebSocket dispatch and control plane.
+
+	// HintsDispatched counts total hints dispatched to executors.
+	HintsDispatched = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_hints_dispatched_total",
+		Help: "Total hints dispatched to executors",
+	}, []string{"tenant_id"})
+
+	// HintsAcked counts total hint acks received from executors.
+	// Label "state" has values: "accepted", "rejected".
+	HintsAcked = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_hints_acked_total",
+		Help: "Total hint acks received from executors",
+	}, []string{"tenant_id", "state"})
+
+	// ExecutorReconnections counts total executor reconnection events.
+	ExecutorReconnections = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "te_executor_reconnections_total",
+		Help: "Total executor reconnection events",
+	})
+
+	// ControlCommandsIssued counts total control commands issued by action.
+	// Label "action" has values: "pause", "resume", "drain".
+	ControlCommandsIssued = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_control_commands_total",
+		Help: "Total control commands issued",
+	}, []string{"action"})
+
+	// GracePeriodExpirations counts total grace period expirations
+	// (executor did not reconnect within the grace window).
+	GracePeriodExpirations = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "te_grace_period_expirations_total",
+		Help: "Total grace period expirations (executor did not reconnect)",
+	})
 )
 
 // RegisterMetrics registers all metrics with the custom registry.
@@ -209,5 +244,10 @@ func RegisterMetrics(reg *Registry) {
 		WheelSize,
 		PromotionLatency,
 		DispatchRecheckSkipped,
+		HintsDispatched,
+		HintsAcked,
+		ExecutorReconnections,
+		ControlCommandsIssued,
+		GracePeriodExpirations,
 	)
 }

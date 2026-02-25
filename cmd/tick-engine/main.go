@@ -15,6 +15,7 @@ import (
 	"github.com/tickengine/tick-engine/internal/api/handler"
 	"github.com/tickengine/tick-engine/internal/cluster"
 	"github.com/tickengine/tick-engine/internal/config"
+	"github.com/tickengine/tick-engine/internal/control"
 	"github.com/tickengine/tick-engine/internal/dispatch"
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
@@ -23,6 +24,7 @@ import (
 	"github.com/tickengine/tick-engine/internal/scheduler"
 	"github.com/tickengine/tick-engine/internal/service"
 	"github.com/tickengine/tick-engine/internal/storage/postgres"
+	"github.com/tickengine/tick-engine/internal/wsconn"
 )
 
 // nodeCounter adapts cluster.Node to the partition.MemberCounter interface.
@@ -42,6 +44,45 @@ func (a *dispatcherAdapter) Dispatch(ctx context.Context, job *domain.Job, handl
 		RetryConfig: retryConfig,
 		HandlerRef:  handlerRef,
 	})
+}
+
+// wsResultHandler bridges WebSocket executor results to the dispatch layer's
+// DB persistence path. It implements wsconn.ResultHandler.
+type wsResultHandler struct {
+	jobStore dispatch.JobStore
+	txPool   dispatch.TxBeginner
+	logger   *slog.Logger
+}
+
+func (h *wsResultHandler) HandleResult(ctx context.Context, result *wsconn.ResultMessage) error {
+	tx, err := h.txPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if result.Status == "succeeded" {
+		if err := h.jobStore.CompleteJob(ctx, tx, result.JobID, result.ScheduleID); err != nil {
+			return err
+		}
+	} else {
+		if err := h.jobStore.FailJob(ctx, tx, result.JobID, result.ScheduleID); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	// Decrement queue depth gauge (matches materializer increment).
+	observability.QueueDepth.WithLabelValues("").Dec()
+
+	h.logger.Debug("ws result persisted",
+		"job_id", result.JobID,
+		"status", result.Status,
+	)
+	return nil
 }
 
 func main() {
@@ -188,18 +229,70 @@ func main() {
 	// OnPartitionAcquired/OnPartitionLost callbacks from the lease manager.
 	manager.SetPartitionChangeListener(wheelMgr)
 
-	// Dispatch queue drain goroutine: reads DispatchItems from the queue
-	// and converts them to dispatch.DispatchRequest for the Dispatcher.
+	logger.Info("wheel manager created")
+
+	// 6.7 WebSocket ExecutorHub
+	var tokenValidator wsconn.TokenValidator
+	if cfg.WebSocket.AuthToken != "" {
+		tokenValidator = wsconn.NewStaticTokenValidator(cfg.WebSocket.AuthToken)
+	}
+
+	resultHandler := &wsResultHandler{
+		jobStore: jobRepo,
+		txPool:   pools.General,
+		logger:   logger,
+	}
+
+	executorHub := wsconn.NewExecutorHub(wsconn.HubConfig{
+		PingInterval:    cfg.WebSocket.PingInterval,
+		PongTimeout:     cfg.WebSocket.PongTimeout,
+		HintAckTimeout:  cfg.WebSocket.HintAckTimeout,
+		GracePeriod:     cfg.WebSocket.GracePeriod,
+		SendChannelSize: cfg.WebSocket.SendChannelSize,
+		MaxMessageSize:  cfg.WebSocket.MaxMessageSize,
+		ReadBufferSize:  cfg.WebSocket.ReadBufferSize,
+		WriteBufferSize: cfg.WebSocket.WriteBufferSize,
+	}, tokenValidator, resultHandler, logger)
+
+	go executorHub.Run(ctx)
+
+	// WebSocket HTTP listener on separate port.
+	wsMux := http.NewServeMux()
+	wsMux.HandleFunc("/ws", executorHub.HandleUpgrade)
+	wsServer := &http.Server{Addr: cfg.WebSocket.Addr, Handler: wsMux}
 	go func() {
-		for item := range dispatchQueue.Chan() {
-			dispatcher.Dispatch(ctx, dispatch.DispatchRequest{
-				Job:         item.Job,
-				RetryConfig: item.RetryConfig,
-				HandlerRef:  item.HandlerRef,
-			})
+		if err := wsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("websocket server error", "error", err)
 		}
 	}()
-	logger.Info("wheel manager created, dispatch queue drain started")
+	logger.Info("websocket server listening", "addr", cfg.WebSocket.Addr)
+
+	// Dispatch queue drain goroutine: reads DispatchItems from the queue
+	// and routes hints through ExecutorHub. Falls back to in-process
+	// dispatcher when no WebSocket executor is available.
+	go func() {
+		for item := range dispatchQueue.Chan() {
+			hint := &wsconn.HintMessage{
+				HintID:        domain.NewID().String(),
+				JobID:         item.Job.ID.String(),
+				ScheduleID:    item.Job.ScheduleID.String(),
+				ScheduledTime: item.Job.ScheduledTime.Format(time.RFC3339),
+			}
+			if err := executorHub.DispatchHint(hint); err != nil {
+				// No executor available: fall back to in-process dispatcher.
+				logger.Debug("no ws executor, using in-process dispatch",
+					"job_id", item.Job.ID.String(),
+					"reason", err,
+				)
+				dispatcher.Dispatch(ctx, dispatch.DispatchRequest{
+					Job:         item.Job,
+					RetryConfig: item.RetryConfig,
+					HandlerRef:  item.HandlerRef,
+				})
+			}
+		}
+	}()
+	logger.Info("dispatch queue drain started")
 
 	// 7. API dependencies + router (general pool for repositories)
 	ready := &atomic.Bool{}
@@ -216,6 +309,13 @@ func main() {
 	deadLetterService := service.NewDeadLetterService(deadLetterRepo, jobRepo, scheduleRepo, pools.General, logger)
 	deadLetterHandler := handler.NewDeadLetterHandler(deadLetterService, logger)
 	api.RegisterDeadLetterRoutes(router, deadLetterHandler, deps)
+
+	// 7.7 Control plane wiring.
+	commandService := control.NewCommandService(executorHub, time.Duration(cfg.Control.DefaultTTLSeconds)*time.Second, logger)
+	controlHandler := control.NewControlHandler(commandService, logger)
+	control.RegisterControlRoutes(router, controlHandler)
+	logger.Info("control plane routes registered")
+
 	logger.Info("router ready")
 
 	// 7.5 Materializer (data plane -- processes owned partitions)
@@ -269,7 +369,7 @@ func main() {
 	logger.Info("application ready")
 
 	// 10. Wait for signal + graceful shutdown
-	// Order: HTTP -> Ops -> Materializer -> WheelManager -> (drain dispatch queue) -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
+	// Order: HTTP -> Ops -> Materializer -> WheelManager -> WS Server -> ExecutorHub -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
 	<-sigCh
 	logger.Info("shutdown signal received")
 
@@ -296,6 +396,16 @@ func main() {
 	// Must stop before Dispatcher so all queued items are drained.
 	wheelMgr.Stop(shutdownCtx)
 	logger.Info("wheel manager stopped")
+
+	// Stop WebSocket server (stop accepting new connections).
+	if err := wsServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("websocket server shutdown error", "error", err)
+	}
+	logger.Info("websocket server stopped")
+
+	// Stop ExecutorHub (close all connections, wait for in-flight acks).
+	executorHub.Stop()
+	logger.Info("executor hub stopped")
 
 	// Stop Dispatcher (drain in-flight jobs, cancel active contexts).
 	dispatcher.Stop(shutdownCtx)
