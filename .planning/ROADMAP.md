@@ -32,7 +32,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - Integer phases (6, 7, 8...): Planned milestone work
 - Decimal phases (7.1, 7.2): Urgent insertions (marked with INSERTED)
 
-- [ ] **Phase 6: Observability Foundation** - Prometheus metrics registry, structured logging correlation, and /metrics endpoint as cross-cutting foundation for all subsequent phases
+- [x] **Phase 6: Observability Foundation** - Prometheus metrics registry, structured logging correlation, and /metrics endpoint as cross-cutting foundation for all subsequent phases
 - [ ] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
 - [ ] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
 - [ ] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
@@ -159,7 +159,7 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
 | 4. Occurrence Materialization | v1.0 | 3/3 | Complete | 2026-02-23 |
 | 5. Job Execution | v1.0 | 5/5 | Complete | 2026-02-24 |
 | 5.1. HandlerRef Persistence Fix | v1.0 | 1/1 | Complete | 2026-02-24 |
-| 6. Observability Foundation | v1.1 | 0/? | Not started | - |
+| 6. Observability Foundation | v1.1 | 2/2 | Complete | 2026-02-25 |
 | 7. Two-Tier Time Wheel | v1.1 | 0/? | Not started | - |
 | 8. WebSocket Dispatch and Control Plane | v1.1 | 0/? | Not started | - |
 | 9. DAG Runtime Resolution | v1.1 | 0/? | Not started | - |
