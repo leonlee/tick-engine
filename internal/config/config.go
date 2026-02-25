@@ -24,7 +24,13 @@ type Config struct {
 	Scheduler  SchedulerConfig  `koanf:"scheduler"`
 	Cluster    ClusterConfig    `koanf:"cluster"`
 	Server     ServerConfig     `koanf:"server"`
+	Ops        OpsConfig        `koanf:"ops"`
 	Dispatcher DispatcherConfig `koanf:"dispatcher"`
+}
+
+// OpsConfig holds observability/ops server settings.
+type OpsConfig struct {
+	Addr string `koanf:"addr"` // Default: ":9090"
 }
 
 // ServerConfig holds HTTP server settings.
@@ -142,7 +148,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -238,6 +244,11 @@ func (c *Config) applyDefaults() error {
 	// Server defaults
 	if c.Server.Addr == "" {
 		c.Server.Addr = ":8080"
+	}
+
+	// Ops defaults
+	if c.Ops.Addr == "" {
+		c.Ops.Addr = ":9090"
 	}
 
 	// Cluster defaults
