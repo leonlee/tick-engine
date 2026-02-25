@@ -9,7 +9,7 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### Time Wheel (TWHL)
 
-- [ ] **TWHL-01**: Per-partition memory wheel with 1-second tick and 60-slot circular buffer dispatches due jobs each tick
+- [x] **TWHL-01**: Per-partition memory wheel with 1-second tick and 60-slot circular buffer dispatches due jobs each tick
 - [x] **TWHL-02**: DB minute-buckets serve as source of truth with indexed column for efficient promotion queries
 - [x] **TWHL-03**: Configurable promotion window per node loads upcoming DB minute-buckets into memory wheel (default 2 minutes lookahead)
 - [ ] **TWHL-04**: On partition rebalance, new owner rebuilds memory wheel from DB and reconciles in-flight jobs with misfire policies
@@ -106,7 +106,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| TWHL-01 | Phase 7 | Pending |
+| TWHL-01 | Phase 7 | Complete |
 | TWHL-02 | Phase 7 | Complete |
 | TWHL-03 | Phase 7 | Complete |
 | TWHL-04 | Phase 7 | Pending |
