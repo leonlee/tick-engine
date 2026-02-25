@@ -16,10 +16,10 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### WebSocket Dispatch (WSKT)
 
-- [ ] **WSKT-01**: Executors establish persistent WebSocket connections to scheduler with authentication
-- [ ] **WSKT-02**: Scheduler pushes job dispatch messages to connected executors (executors are stateless, never touch DB)
+- [x] **WSKT-01**: Executors establish persistent WebSocket connections to scheduler with authentication
+- [x] **WSKT-02**: Scheduler pushes job dispatch messages to connected executors (executors are stateless, never touch DB)
 - [ ] **WSKT-03**: Executors report job results (success/failure) back to scheduler via WebSocket
-- [ ] **WSKT-04**: Executors handle reconnection on drop; scheduler reassigns jobs only after executor reconnects
+- [x] **WSKT-04**: Executors handle reconnection on drop; scheduler reassigns jobs only after executor reconnects
 
 ### DAG Resolution (DAG)
 
@@ -110,10 +110,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | TWHL-02 | Phase 7 | Complete |
 | TWHL-03 | Phase 7 | Complete |
 | TWHL-04 | Phase 7 | Complete |
-| WSKT-01 | Phase 8 | Pending |
-| WSKT-02 | Phase 8 | Pending |
+| WSKT-01 | Phase 8 | Complete |
+| WSKT-02 | Phase 8 | Complete |
 | WSKT-03 | Phase 8 | Pending |
-| WSKT-04 | Phase 8 | Pending |
+| WSKT-04 | Phase 8 | Complete |
 | DAG-01 | Phase 9 | Pending |
 | DAG-02 | Phase 9 | Pending |
 | DAG-03 | Phase 9 | Pending |

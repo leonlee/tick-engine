@@ -10,11 +10,11 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 8 of 12 (WebSocket Dispatch and Control Plane)
-Plan: 1 of ?
-Status: Not Started
-Last activity: 2026-02-25 -- Completed Phase 7 (Two-Tier Time Wheel)
+Plan: 2 of 3
+Status: In Progress
+Last activity: 2026-02-25 -- Completed 08-01-PLAN.md (WebSocket Infrastructure)
 
-Progress: v1.0 [##########] 100% | v1.1 [####......] ~30%
+Progress: v1.0 [##########] 100% | v1.1 [#####.....] ~40%
 
 ## Performance Metrics
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [####......] ~30%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 6
-- Average duration: 4.2min
-- Total execution time: 0.42 hours
+- Total plans completed: 7
+- Average duration: 4.3min
+- Total execution time: 0.47 hours
 
 **By Phase (v1.1):**
 
@@ -34,7 +34,7 @@ Progress: v1.0 [##########] 100% | v1.1 [####......] ~30%
 |-------|-------|-------|----------|
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
-| 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
+| 8 - WebSocket Dispatch and Control Plane | 1/3 | 5min | 5min |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
@@ -64,6 +64,9 @@ v1.1 architectural constraints:
 - [Phase 07]: WheelConfig defaults: PromotionWindow=2m, DispatchQueueDepth=5000, RebalanceGracePeriod=45s, PromotionPollInterval=10s
 - [Phase 07]: TimeWheel uses Job.CreatedAt for FIFO slot ordering and promoted map for job ID dedup
 - [Phase 07]: RecoveryScanner interface defined in scheduler package to avoid circular import with dispatch
+- [Phase 08]: gorilla/websocket v1.5.3 for server-side hub; hub pattern (single goroutine + channels) instead of mutex
+- [Phase 08]: ResultHandler interface decouples hub from persistence layer; executor declares identity in Register, not token
+- [Phase 08]: Grace period timer events flow through hub channel to prevent race with reconnect registration
 - [Phase 07]: Materializer uses PromoterNotifier when non-nil, falls back to direct dispatcher for backward compat
 
 ### Pending Todos
@@ -84,5 +87,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Completed 07-03-PLAN.md (WheelManager and Integration)
-Next step: Plan Phase 8 (WebSocket Dispatch and Control Plane)
+Stopped at: Completed 08-01-PLAN.md (WebSocket Infrastructure)
+Next step: Execute 08-02-PLAN.md (Executor Client)
