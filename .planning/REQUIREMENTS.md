@@ -42,10 +42,10 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### Observability (OBSV)
 
-- [ ] **OBSV-01**: Prometheus `/metrics` endpoint exposes due lag, job latency, retry rates, misfire counts, lease churn
+- [x] **OBSV-01**: Prometheus `/metrics` endpoint exposes due lag, job latency, retry rates, misfire counts, lease churn
 - [ ] **OBSV-02**: All hot-path log lines include structured correlation fields (tenant_id, schedule_id, job_id, run_id)
-- [ ] **OBSV-03**: Queue depth and WebSocket connection count exposed as Prometheus gauges
-- [ ] **OBSV-04**: Label allowlist enforced at metric registration to prevent cardinality explosion
+- [x] **OBSV-03**: Queue depth and WebSocket connection count exposed as Prometheus gauges
+- [x] **OBSV-04**: Label allowlist enforced at metric registration to prevent cardinality explosion
 
 ### History (HIST)
 
@@ -124,10 +124,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CTRL-01 | Phase 8 | Pending |
 | CTRL-02 | Phase 8 | Pending |
 | CTRL-03 | Phase 8 | Pending |
-| OBSV-01 | Phase 6 | Pending |
+| OBSV-01 | Phase 6 | Complete |
 | OBSV-02 | Phase 6 | Pending |
-| OBSV-03 | Phase 6 | Pending |
-| OBSV-04 | Phase 6 | Pending |
+| OBSV-03 | Phase 6 | Complete |
+| OBSV-04 | Phase 6 | Complete |
 | HIST-01 | Phase 11 | Pending |
 | HIST-02 | Phase 11 | Pending |
 | RETN-01 | Phase 12 | Pending |

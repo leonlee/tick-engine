@@ -10,11 +10,11 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 6 of 12 (Observability Foundation) -- first phase of v1.1
-Plan: --
-Status: Ready to plan
-Last activity: 2026-02-25 -- Roadmap created for v1.1 Runtime Engine (7 phases, 26 requirements)
+Plan: 1 of 2
+Status: Executing
+Last activity: 2026-02-25 -- Completed 06-01 (Metrics Registry and Ops Server)
 
-Progress: v1.0 [##########] 100% | v1.1 [..........] 0%
+Progress: v1.0 [##########] 100% | v1.1 [#.........] ~5%
 
 ## Performance Metrics
 
@@ -24,15 +24,15 @@ Progress: v1.0 [##########] 100% | v1.1 [..........] 0%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 0
-- Average duration: --
-- Total execution time: 0 hours
+- Total plans completed: 1
+- Average duration: 4min
+- Total execution time: 0.07 hours
 
 **By Phase (v1.1):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 6 - Observability Foundation | 0/? | -- | -- |
+| 6 - Observability Foundation | 1/2 | 4min | 4min |
 | 7 - Two-Tier Time Wheel | 0/? | -- | -- |
 | 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
 | 9 - DAG Runtime Resolution | 0/? | -- | -- |
@@ -52,6 +52,8 @@ v1.1 architectural constraints:
 - PostgreSQL remains source of truth; memory structures rebuild from DB on restart/rebalance
 - gorilla/websocket v1.5.3 selected over coder/websocket (STACK.md rationale)
 - prometheus/client_golang v1.21.1 for metrics; label allowlist enforced at registration
+- Desc.String() regex adapted for v1.21.1 format (curly braces, comma-separated labels)
+- OpsServer exposes Handler() for httptest-based testing without port binding
 
 ### Pending Todos
 
@@ -71,5 +73,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-25
-Stopped at: Created v1.1 roadmap (7 phases, 26 requirements mapped)
-Next step: Plan Phase 6 (Observability Foundation)
+Stopped at: Completed 06-01-PLAN.md (Metrics Registry and Ops Server)
+Next step: Execute 06-02 (Structured Logging with Context Correlation)
