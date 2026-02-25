@@ -2,36 +2,152 @@
 
 ## Milestones
 
-- ✅ **v1.0 MVP** — Phases 1-5.1 (shipped 2026-02-24)
-- 📋 **v1.1** — Phases 6-9 (planned)
+- ✅ **v1.0 MVP** -- Phases 1-5.1 (shipped 2026-02-24)
+- 🚧 **v1.1 Runtime Engine** -- Phases 6-12 (in progress)
 
 ## Phases
 
 <details>
-<summary>✅ v1.0 MVP (Phases 1-5.1) — SHIPPED 2026-02-24</summary>
+<summary>v1.0 MVP (Phases 1-5.1) -- SHIPPED 2026-02-24</summary>
 
-- [x] Phase 1: Schema and Domain Foundation (3/3 plans) — completed 2026-02-21
-- [x] Phase 2: Partition Lease Infrastructure (4/4 plans) — completed 2026-02-21
-- [x] Phase 3: Schedule Management API (5/5 plans) — completed 2026-02-22
-- [x] Phase 3.1: Cross-Phase Integration Wiring (2/2 plans) — completed 2026-02-23 (INSERTED)
-- [x] Phase 3.2: v1.0 Integration Polish (1/1 plan) — completed 2026-02-23 (INSERTED)
-- [x] Phase 4: Occurrence Materialization (3/3 plans) — completed 2026-02-23
-- [x] Phase 5: Job Execution (5/5 plans) — completed 2026-02-24
-- [x] Phase 5.1: HandlerRef Persistence Fix (1/1 plan) — completed 2026-02-24 (INSERTED)
+- [x] Phase 1: Schema and Domain Foundation (3/3 plans) -- completed 2026-02-21
+- [x] Phase 2: Partition Lease Infrastructure (4/4 plans) -- completed 2026-02-21
+- [x] Phase 3: Schedule Management API (5/5 plans) -- completed 2026-02-22
+- [x] Phase 3.1: Cross-Phase Integration Wiring (2/2 plans) -- completed 2026-02-23 (INSERTED)
+- [x] Phase 3.2: v1.0 Integration Polish (1/1 plan) -- completed 2026-02-23 (INSERTED)
+- [x] Phase 4: Occurrence Materialization (3/3 plans) -- completed 2026-02-23
+- [x] Phase 5: Job Execution (5/5 plans) -- completed 2026-02-24
+- [x] Phase 5.1: HandlerRef Persistence Fix (1/1 plan) -- completed 2026-02-24 (INSERTED)
 
 **8 phases, 24 plans, 51 tasks, 23/23 requirements**
 See: milestones/v1.0-ROADMAP.md for full details
 
 </details>
 
-### 📋 Next Milestone (Planned)
+### v1.1 Runtime Engine
 
-- [ ] **Phase 6: Time Wheel and Dispatch Optimization** - Per-partition memory time wheel with DB promotion, rebuild on rebalance, and sub-second dispatch latency
-- [ ] **Phase 7: WebSocket Transport and Control** - Push-hint delivery, executor connection management, control commands, and tenant priority/backpressure
-- [ ] **Phase 8: DAG Dependency Resolution** - Runtime dependency enforcement so upstream jobs gate downstream dispatch
-- [ ] **Phase 9: Observability and Operations** - Prometheus metrics, structured logging, job history API, and misfire/backpressure instrumentation
+**Milestone Goal:** Build the full runtime engine -- time wheel, WebSocket dispatch, DAG resolution, observability, and production hardening. PostgreSQL remains source of truth; all memory structures rebuild from DB on restart or rebalance. Executors are stateless and never touch DB; scheduler owns all DB interaction.
+
+**Phase Numbering:**
+- Integer phases (6, 7, 8...): Planned milestone work
+- Decimal phases (7.1, 7.2): Urgent insertions (marked with INSERTED)
+
+- [ ] **Phase 6: Observability Foundation** - Prometheus metrics registry, structured logging correlation, and /metrics endpoint as cross-cutting foundation for all subsequent phases
+- [ ] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
+- [ ] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
+- [ ] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
+- [ ] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation
+- [ ] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range
+- [ ] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods
+
+## Phase Details
+
+### Phase 6: Observability Foundation
+**Goal**: Every component emits structured, correlated logs and labeled Prometheus metrics from its first line of code -- observability is the foundation, not an afterthought
+**Depends on**: Nothing (cross-cutting, must precede all other v1.1 phases)
+**Requirements**: OBSV-01, OBSV-02, OBSV-03, OBSV-04
+**Success Criteria** (what must be TRUE):
+  1. Prometheus /metrics endpoint returns due lag, job latency, retry rate, misfire count, and lease churn metrics when scraped
+  2. All hot-path log lines (materializer, dispatcher, recovery) include tenant_id, schedule_id, job_id, and run_id as structured fields
+  3. Queue depth and WebSocket connection count are exposed as Prometheus gauges (WebSocket gauge registered but zero until Phase 8)
+  4. Attempting to register a metric with a label not on the allowlist fails at startup (prevents cardinality explosion)
+**Plans**: TBD
+
+Plans:
+- [ ] 06-01: TBD
+- [ ] 06-02: TBD
+
+### Phase 7: Two-Tier Time Wheel
+**Goal**: The scheduler dispatches due jobs from a per-partition memory wheel instead of polling the DB every tick, while DB minute-buckets remain the authoritative source of truth
+**Depends on**: Phase 6 (metrics and logging instrumentation)
+**Requirements**: TWHL-01, TWHL-02, TWHL-03, TWHL-04
+**Success Criteria** (what must be TRUE):
+  1. Each partition's memory wheel fires due jobs every 1-second tick via a 60-slot circular buffer without DB queries on the hot path
+  2. DB minute-buckets are promoted into the memory wheel based on a configurable lookahead window (default 2 minutes)
+  3. After a partition rebalance, the new owner rebuilds its memory wheel from DB and reconciles in-flight jobs using misfire policies -- no jobs are lost or double-fired
+  4. A paused or cancelled schedule that was already promoted into the wheel does not fire (mandatory DB re-check before dispatch)
+**Plans**: TBD
+
+Plans:
+- [ ] 07-01: TBD
+- [ ] 07-02: TBD
+- [ ] 07-03: TBD
+
+### Phase 8: WebSocket Dispatch and Control Plane
+**Goal**: Executors receive job dispatch hints over persistent WebSocket connections and operators control the system via push commands -- executors are stateless and never touch DB
+**Depends on**: Phase 7 (time wheel as hint source)
+**Requirements**: WSKT-01, WSKT-02, WSKT-03, WSKT-04, CTRL-01, CTRL-02, CTRL-03
+**Success Criteria** (what must be TRUE):
+  1. Executors establish authenticated persistent WebSocket connections to the scheduler and receive push-hint dispatch messages
+  2. Scheduler pushes job hints to connected executors; executors report success/failure results back to scheduler via WebSocket (executors never access DB)
+  3. When a WebSocket connection drops, the executor reconnects automatically and the scheduler reassigns jobs only after reconnection
+  4. Operator can pause/resume schedules and drain executors (stop new work, complete in-flight) via control commands pushed over WebSocket
+  5. All control plane commands carry command_id, version, and TTL for idempotent delivery
+**Plans**: TBD
+
+Plans:
+- [ ] 08-01: TBD
+- [ ] 08-02: TBD
+- [ ] 08-03: TBD
+
+### Phase 9: DAG Runtime Resolution
+**Goal**: Jobs with upstream dependencies are held until their dependencies resolve, enabling multi-step workflows with configurable gate logic
+**Depends on**: Phase 8 (dispatcher completion hook for propagation)
+**Requirements**: DAG-01, DAG-02, DAG-03, DAG-04
+**Success Criteria** (what must be TRUE):
+  1. A job with upstream dependencies enters `pending_deps` state and transitions to `queued` only when all upstreams succeed ("all" gate)
+  2. "Any" resolution mode unblocks the downstream job when the first upstream completes successfully
+  3. "Threshold" resolution mode unblocks the downstream job when N-of-M upstreams complete
+  4. A job stuck in `pending_deps` beyond a configurable timeout transitions to `dep_failed` rather than blocking indefinitely
+**Plans**: TBD
+
+Plans:
+- [ ] 09-01: TBD
+- [ ] 09-02: TBD
+
+### Phase 10: Backpressure
+**Goal**: The system throttles job creation and dispatch under load, preventing queue explosion while maintaining tenant isolation
+**Depends on**: Phase 7 (wheel dispatch rate), Phase 8 (WebSocket capacity reporting), Phase 9 (complete dispatch path)
+**Requirements**: BKPR-01, BKPR-02, BKPR-03
+**Success Criteria** (what must be TRUE):
+  1. Materializer checks per-tenant queue depth before creating new jobs and suppresses materialization when the tenant exceeds its threshold
+  2. Scheduler tracks executor capacity via WebSocket heartbeat acknowledgments and stops dispatching to full executors
+  3. Backpressure uses hysteresis with dual thresholds (high-water activates, low-water deactivates) and a minimum hold time to prevent oscillation
+**Plans**: TBD
+
+Plans:
+- [ ] 10-01: TBD
+- [ ] 10-02: TBD
+
+### Phase 11: History API
+**Goal**: Operators and integrations can query job and run execution history for debugging, auditing, and monitoring
+**Depends on**: Phase 9 (job states finalized including pending_deps/dep_failed)
+**Requirements**: HIST-01, HIST-02
+**Success Criteria** (what must be TRUE):
+  1. API returns job history filtered by tenant, schedule, status, and time range with cursor-based pagination
+  2. API returns run history for a specific job showing the full chain of attempts with outcomes
+**Plans**: TBD
+
+Plans:
+- [ ] 11-01: TBD
+
+### Phase 12: Data Retention
+**Goal**: The system automatically purges old data to prevent unbounded storage growth while preserving recent history and audit trails
+**Depends on**: Phase 11 (history API validates retention does not corrupt historical views)
+**Requirements**: RETN-01, RETN-02
+**Success Criteria** (what must be TRUE):
+  1. A background process deletes completed jobs and runs older than a configurable TTL (default 30 days) in batches without blocking active queries
+  2. Dead-letter entries are retained for 90 days and audit log entries for 365 days, each with separately configurable TTLs
+**Plans**: TBD
+
+Plans:
+- [ ] 12-01: TBD
 
 ## Progress
+
+**Execution Order:**
+Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
+(Decimal phases, if inserted, execute between their surrounding integers.)
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
@@ -43,7 +159,10 @@ See: milestones/v1.0-ROADMAP.md for full details
 | 4. Occurrence Materialization | v1.0 | 3/3 | Complete | 2026-02-23 |
 | 5. Job Execution | v1.0 | 5/5 | Complete | 2026-02-24 |
 | 5.1. HandlerRef Persistence Fix | v1.0 | 1/1 | Complete | 2026-02-24 |
-| 6. Time Wheel and Dispatch Optimization | — | 0/? | Not started | - |
-| 7. WebSocket Transport and Control | — | 0/? | Not started | - |
-| 8. DAG Dependency Resolution | — | 0/? | Not started | - |
-| 9. Observability and Operations | — | 0/? | Not started | - |
+| 6. Observability Foundation | v1.1 | 0/? | Not started | - |
+| 7. Two-Tier Time Wheel | v1.1 | 0/? | Not started | - |
+| 8. WebSocket Dispatch and Control Plane | v1.1 | 0/? | Not started | - |
+| 9. DAG Runtime Resolution | v1.1 | 0/? | Not started | - |
+| 10. Backpressure | v1.1 | 0/? | Not started | - |
+| 11. History API | v1.1 | 0/? | Not started | - |
+| 12. Data Retention | v1.1 | 0/? | Not started | - |

@@ -1,7 +1,7 @@
 # Requirements: Tick Engine
 
 **Defined:** 2026-02-25
-**Core Value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing — correctness over latency.
+**Core Value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing -- correctness over latency.
 
 ## v1.1 Requirements
 
@@ -106,38 +106,38 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| TWHL-01 | — | Pending |
-| TWHL-02 | — | Pending |
-| TWHL-03 | — | Pending |
-| TWHL-04 | — | Pending |
-| WSKT-01 | — | Pending |
-| WSKT-02 | — | Pending |
-| WSKT-03 | — | Pending |
-| WSKT-04 | — | Pending |
-| DAG-01 | — | Pending |
-| DAG-02 | — | Pending |
-| DAG-03 | — | Pending |
-| DAG-04 | — | Pending |
-| BKPR-01 | — | Pending |
-| BKPR-02 | — | Pending |
-| BKPR-03 | — | Pending |
-| CTRL-01 | — | Pending |
-| CTRL-02 | — | Pending |
-| CTRL-03 | — | Pending |
-| OBSV-01 | — | Pending |
-| OBSV-02 | — | Pending |
-| OBSV-03 | — | Pending |
-| OBSV-04 | — | Pending |
-| HIST-01 | — | Pending |
-| HIST-02 | — | Pending |
-| RETN-01 | — | Pending |
-| RETN-02 | — | Pending |
+| TWHL-01 | Phase 7 | Pending |
+| TWHL-02 | Phase 7 | Pending |
+| TWHL-03 | Phase 7 | Pending |
+| TWHL-04 | Phase 7 | Pending |
+| WSKT-01 | Phase 8 | Pending |
+| WSKT-02 | Phase 8 | Pending |
+| WSKT-03 | Phase 8 | Pending |
+| WSKT-04 | Phase 8 | Pending |
+| DAG-01 | Phase 9 | Pending |
+| DAG-02 | Phase 9 | Pending |
+| DAG-03 | Phase 9 | Pending |
+| DAG-04 | Phase 9 | Pending |
+| BKPR-01 | Phase 10 | Pending |
+| BKPR-02 | Phase 10 | Pending |
+| BKPR-03 | Phase 10 | Pending |
+| CTRL-01 | Phase 8 | Pending |
+| CTRL-02 | Phase 8 | Pending |
+| CTRL-03 | Phase 8 | Pending |
+| OBSV-01 | Phase 6 | Pending |
+| OBSV-02 | Phase 6 | Pending |
+| OBSV-03 | Phase 6 | Pending |
+| OBSV-04 | Phase 6 | Pending |
+| HIST-01 | Phase 11 | Pending |
+| HIST-02 | Phase 11 | Pending |
+| RETN-01 | Phase 12 | Pending |
+| RETN-02 | Phase 12 | Pending |
 
 **Coverage:**
 - v1.1 requirements: 26 total
-- Mapped to phases: 0
-- Unmapped: 26 ⚠️
+- Mapped to phases: 26
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-02-25*
-*Last updated: 2026-02-25 after initial definition*
+*Last updated: 2026-02-25 after roadmap creation*

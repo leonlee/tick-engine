@@ -5,16 +5,16 @@
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Planning next milestone
+**Current focus:** Phase 6 - Observability Foundation
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2026-02-24 — Milestone v1.1 started
+Phase: 6 of 12 (Observability Foundation) -- first phase of v1.1
+Plan: --
+Status: Ready to plan
+Last activity: 2026-02-25 -- Roadmap created for v1.1 Runtime Engine (7 phases, 26 requirements)
 
-Progress: v1.0 ✅ | v1.1 ◆
+Progress: v1.0 [##########] 100% | v1.1 [..........] 0%
 
 ## Performance Metrics
 
@@ -23,25 +23,35 @@ Progress: v1.0 ✅ | v1.1 ◆
 - Average duration: 4min
 - Total execution time: 1.78 hours
 
-**By Phase:**
+**v1.1 Velocity:**
+- Total plans completed: 0
+- Average duration: --
+- Total execution time: 0 hours
+
+**By Phase (v1.1):**
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| 1 - Schema and Domain Foundation | 3/3 | 10min | 3min |
-| 2 - Partition Lease Infrastructure | 4/4 | 20min | 5min |
-| 3 - Schedule Management API | 5/5 | 18min | 4min |
-| 3.1 - Cross-Phase Integration Wiring | 2/2 | 8min | 4min |
-| 3.2 - v1.0 Integration Polish | 1/1 | 3min | 3min |
-| 4 - Occurrence Materialization | 3/3 | 17min | 6min |
-| 5 - Job Execution | 5/5 | 21min | 4min |
-| 5.1 - HandlerRef Persistence Fix | 1/1 | 4min | 4min |
+| 6 - Observability Foundation | 0/? | -- | -- |
+| 7 - Two-Tier Time Wheel | 0/? | -- | -- |
+| 8 - WebSocket Dispatch and Control Plane | 0/? | -- | -- |
+| 9 - DAG Runtime Resolution | 0/? | -- | -- |
+| 10 - Backpressure | 0/? | -- | -- |
+| 11 - History API | 0/? | -- | -- |
+| 12 - Data Retention | 0/? | -- | -- |
 
 ## Accumulated Context
 
 ### Decisions
 
 Decisions are logged in PROJECT.md Key Decisions table.
-v1.0 decisions archived — see milestones/v1.0-ROADMAP.md for full history.
+v1.0 decisions archived -- see milestones/v1.0-ROADMAP.md for full history.
+
+v1.1 architectural constraints:
+- Executors are stateless and never touch DB; scheduler owns all DB interaction
+- PostgreSQL remains source of truth; memory structures rebuild from DB on restart/rebalance
+- gorilla/websocket v1.5.3 selected over coder/websocket (STACK.md rationale)
+- prometheus/client_golang v1.21.1 for metrics; label allowlist enforced at registration
 
 ### Pending Todos
 
@@ -50,6 +60,7 @@ None.
 ### Blockers/Concerns
 
 - Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0)
+- ARCHITECTURE.md recommends coder/websocket but STACK.md (more recent) recommends gorilla -- gorilla is correct
 
 ### Quick Tasks Completed
 
@@ -59,6 +70,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-02-24
-Stopped at: Starting v1.1 Runtime Engine milestone
-Next step: Define requirements and create roadmap
+Last session: 2026-02-25
+Stopped at: Created v1.1 roadmap (7 phases, 26 requirements mapped)
+Next step: Plan Phase 6 (Observability Foundation)
