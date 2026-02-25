@@ -51,11 +51,12 @@ See: milestones/v1.0-ROADMAP.md for full details
   2. All hot-path log lines (materializer, dispatcher, recovery) include tenant_id, schedule_id, job_id, and run_id as structured fields
   3. Queue depth and WebSocket connection count are exposed as Prometheus gauges (WebSocket gauge registered but zero until Phase 8)
   4. Attempting to register a metric with a label not on the allowlist fails at startup (prevents cardinality explosion)
-**Plans**: 2 plans
+**Plans**: 3 plans
 
 Plans:
 - [ ] 06-01-PLAN.md — Metrics registry with allowlist enforcement, metric definitions, and ops HTTP server
 - [ ] 06-02-PLAN.md — Context-based structured logging, hot-path instrumentation, and main.go wiring
+- [ ] 06-03-PLAN.md — Gap closure: add partition_id to recovery scanner per-job correlation context
 
 ### Phase 7: Two-Tier Time Wheel
 **Goal**: The scheduler dispatches due jobs from a per-partition memory wheel instead of polling the DB every tick, while DB minute-buckets remain the authoritative source of truth
