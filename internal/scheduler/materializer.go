@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
@@ -184,6 +185,15 @@ func (m *Materializer) processSchedule(
 	state *domain.ScheduleState,
 	now time.Time,
 ) error {
+	// Enrich context with correlation fields for structured logging.
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("tenant_id", def.TenantID.String()),
+		slog.String("schedule_id", def.ID.String()),
+		slog.String("component", "materializer"),
+		slog.Int("partition_id", def.PartitionID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	// Compute occurrences between last checkpoint and now.
 	occurrences := ComputeOccurrences(def, state, now, m.cfg.MaxCatchupWindow)
 	if len(occurrences) == 0 {
@@ -202,9 +212,11 @@ func (m *Materializer) processSchedule(
 		allMissedTimes[i] = occ.ScheduledTime
 	}
 
-	// Apply misfire policy to each occurrence.
+	// Record DueLag for each occurrence and apply misfire policy.
 	decisions := make([]MisfireDecision, len(occurrences))
 	for i, occ := range occurrences {
+		lag := time.Since(occ.ScheduledTime).Seconds()
+		observability.DueLag.WithLabelValues(def.TenantID.String(), fmt.Sprintf("%d", def.PartitionID)).Set(lag)
 		decisions[i] = ApplyMisfirePolicy(def.MisfirePolicy, graceMs, occ.ScheduledTime, now, allMissedTimes, i)
 	}
 
@@ -231,8 +243,13 @@ func (m *Materializer) processSchedule(
 
 		if !inserted {
 			// Duplicate occurrence (already exists). Skip.
-			m.logMisfireDecision(def, decision)
+			m.logMisfireDecision(logger, decision)
 			continue
+		}
+
+		// Record misfire metric if a misfire was detected (skip action).
+		if decision.Action == ActionSkip {
+			observability.MisfireTotal.WithLabelValues(def.TenantID.String(), decision.Policy, "skip").Inc()
 		}
 
 		// If action is fire, create a job.
@@ -242,10 +259,11 @@ func (m *Materializer) processSchedule(
 				return fmt.Errorf("insert job: %w", err)
 			}
 			createdJobs = append(createdJobs, job)
+			observability.QueueDepth.WithLabelValues(def.TenantID.String()).Inc()
 		}
 
 		// Log misfire decision.
-		m.logMisfireDecision(def, decision)
+		m.logMisfireDecision(logger, decision)
 
 		lastFireTime = decision.ScheduledTime
 	}
@@ -411,22 +429,21 @@ func (m *Materializer) archiveScheduleInTx(ctx context.Context, tx pgx.Tx, sched
 }
 
 // logMisfireDecision logs a structured misfire decision per CONTEXT.md requirement.
-func (m *Materializer) logMisfireDecision(def *domain.ScheduleDefinition, decision MisfireDecision) {
+// Uses the context-enriched logger which already carries tenant_id, schedule_id, etc.
+func (m *Materializer) logMisfireDecision(logger *slog.Logger, decision MisfireDecision) {
 	action := "fire"
 	if decision.Action == ActionSkip {
 		action = "skip"
 	}
 
 	if decision.Action == ActionSkip {
-		m.logger.Warn("misfire decision",
-			"schedule_id", def.ID.String(),
+		logger.Warn("misfire decision",
 			"scheduled_time", decision.ScheduledTime,
 			"policy_applied", decision.Policy,
 			"action_taken", action,
 		)
 	} else {
-		m.logger.Info("misfire decision",
-			"schedule_id", def.ID.String(),
+		logger.Debug("misfire decision",
 			"scheduled_time", decision.ScheduledTime,
 			"policy_applied", decision.Policy,
 			"action_taken", action,

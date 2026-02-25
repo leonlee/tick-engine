@@ -17,6 +17,7 @@ import (
 	"github.com/tickengine/tick-engine/internal/config"
 	"github.com/tickengine/tick-engine/internal/dispatch"
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
 	"github.com/tickengine/tick-engine/internal/scheduler"
@@ -54,7 +55,26 @@ func main() {
 		logger.Error("config load failed", "error", err)
 		os.Exit(1)
 	}
+	// Reconfigure logger with configurable log level from config.
+	var logLevel slog.Level
+	switch cfg.Log.Level {
+	case "debug":
+		logLevel = slog.LevelDebug
+	case "info":
+		logLevel = slog.LevelInfo
+	case "warn":
+		logLevel = slog.LevelWarn
+	case "error":
+		logLevel = slog.LevelError
+	}
+	logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	slog.SetDefault(logger)
 	logger.Info("config loaded", "node_id", cfg.Cluster.NodeID)
+
+	// 1.5 Metrics registry
+	metricsRegistry := observability.NewRegistry()
+	observability.RegisterMetrics(metricsRegistry)
+	logger.Info("metrics registry initialized")
 
 	// 2. Pools (do NOT defer Close -- shutdown is explicit and ordered)
 	pools, err := postgres.NewPools(ctx, cfg.DB)
@@ -182,6 +202,15 @@ func main() {
 	}()
 	logger.Info("materializer started")
 
+	// 7.6 Ops server (metrics, healthz, readyz on separate port)
+	opsServer := observability.NewOpsServer(cfg.Ops.Addr, metricsRegistry, ready)
+	go func() {
+		if err := opsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("ops server error", "error", err)
+		}
+	}()
+	logger.Info("ops server listening", "addr", cfg.Ops.Addr)
+
 	// 8. HTTP server
 	srv := &http.Server{
 		Addr:    cfg.Server.Addr,
@@ -218,6 +247,12 @@ func main() {
 		logger.Error("http server shutdown error", "error", err)
 	}
 	logger.Info("http server stopped")
+
+	// Stop ops server.
+	if err := opsServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("ops server shutdown error", "error", err)
+	}
+	logger.Info("ops server stopped")
 
 	// Stop Materializer (stop producing new jobs for the Dispatcher).
 	materializer.Stop()

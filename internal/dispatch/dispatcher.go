@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 )
 
 // JobStore abstracts job repository operations for the Dispatcher.
@@ -208,12 +209,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 	// Parse retry policy before spawning goroutine.
 	policy := ParseRetryPolicy(req.RetryConfig)
 
-	go d.executeJob(ctx, job, handler, policy, scheduleID)
+	go d.executeJob(ctx, job, handler, policy, scheduleID, handlerRef)
 }
 
 // executeJob is the core execution flow, running in a goroutine.
-func (d *Dispatcher) executeJob(ctx context.Context, job *domain.Job, handler Handler, policy RetryPolicy, scheduleID string) {
+func (d *Dispatcher) executeJob(ctx context.Context, job *domain.Job, handler Handler, policy RetryPolicy, scheduleID string, handlerRef string) {
 	jobID := job.ID.String()
+	startTime := time.Now()
+
+	// Enrich context with correlation fields for structured logging.
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("tenant_id", job.TenantID.String()),
+		slog.String("schedule_id", job.ScheduleID.String()),
+		slog.String("job_id", jobID),
+		slog.String("component", "dispatcher"),
+		slog.Int("partition_id", job.PartitionID),
+	)
 
 	defer d.wg.Done()
 	defer func() { <-d.sem }() // Release semaphore slot.
@@ -303,6 +314,10 @@ func (d *Dispatcher) executeJob(ctx context.Context, job *domain.Job, handler Ha
 		return
 	}
 
+	// Add run_id to correlation context now that it is available.
+	ctx = observability.WithCorrelation(ctx, slog.String("run_id", runID.String()))
+	logger := observability.LogFromContext(ctx)
+
 	// Determine timeout.
 	timeoutMs := job.TimeoutMs
 	if timeoutMs <= 0 {
@@ -330,6 +345,11 @@ func (d *Dispatcher) executeJob(ctx context.Context, job *domain.Job, handler Ha
 	// Execute the handler.
 	result = handler.Execute(jCtx, job)
 	panicked = false
+
+	// Record job execution latency.
+	duration := time.Since(startTime).Seconds()
+	observability.JobLatency.WithLabelValues(job.TenantID.String(), handlerRef).Observe(duration)
+	logger.Debug("job execution completed", "duration_s", duration, "handler_ref", handlerRef)
 
 	// Stop heartbeat goroutine.
 	cancel()
@@ -475,6 +495,9 @@ func (d *Dispatcher) handleSuccess(ctx context.Context, job *domain.Job, runID *
 		return
 	}
 
+	// Decrement queue depth on job completion.
+	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+
 	d.logger.Info("job completed successfully",
 		"job_id", jobID,
 	)
@@ -538,6 +561,9 @@ func (d *Dispatcher) handleRetry(ctx context.Context, job *domain.Job, result Re
 		)
 		return
 	}
+
+	// Increment retry counter.
+	observability.RetryTotal.WithLabelValues(job.TenantID.String()).Inc()
 
 	d.logger.Info("job scheduled for retry",
 		"job_id", jobID,
@@ -624,6 +650,9 @@ func (d *Dispatcher) handleDeadLetter(ctx context.Context, job *domain.Job, resu
 		)
 		return
 	}
+
+	// Decrement queue depth on dead-letter (terminal state).
+	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
 
 	d.logger.Warn("job dead-lettered",
 		"job_id", jobID,

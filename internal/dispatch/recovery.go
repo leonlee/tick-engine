@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 )
 
 // RecoveryJobStore extends JobStore with methods needed for recovery scanning.
@@ -66,7 +67,13 @@ func (rs *RecoveryScanner) ScanPartitions(ctx context.Context, partitionIDs []in
 		return nil
 	}
 
-	rs.logger.Info("starting recovery scan",
+	// Enrich context with component for structured logging.
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "recovery"),
+	)
+	logger := observability.LogFromContext(ctx)
+
+	logger.Info("starting recovery scan",
 		"partition_ids", partitionIDs,
 	)
 
@@ -82,7 +89,7 @@ func (rs *RecoveryScanner) ScanPartitions(ctx context.Context, partitionIDs []in
 		return err
 	}
 
-	rs.logger.Info("recovery scan complete",
+	logger.Info("recovery scan complete",
 		"partition_ids", partitionIDs,
 		"stale_jobs_failed", staleCount,
 		"queued_jobs_dispatched", queuedCount,
@@ -93,11 +100,12 @@ func (rs *RecoveryScanner) ScanPartitions(ctx context.Context, partitionIDs []in
 
 // failStaleRunningJobs finds and fails running jobs with expired heartbeats.
 func (rs *RecoveryScanner) failStaleRunningJobs(ctx context.Context, partitionIDs []int) (int, error) {
+	logger := observability.LogFromContext(ctx)
 	threshold := time.Now().UTC().Add(-rs.heartbeatTimeout)
 
 	staleJobs, err := rs.jobStore.FindStaleRunningJobs(ctx, partitionIDs, threshold)
 	if err != nil {
-		rs.logger.Error("failed to find stale running jobs",
+		logger.Error("failed to find stale running jobs",
 			"partition_ids", partitionIDs,
 			"error", err,
 		)
@@ -108,7 +116,7 @@ func (rs *RecoveryScanner) failStaleRunningJobs(ctx context.Context, partitionID
 		return 0, nil
 	}
 
-	rs.logger.Info("found stale running jobs",
+	logger.Info("found stale running jobs",
 		"count", len(staleJobs),
 		"partition_ids", partitionIDs,
 	)
@@ -123,11 +131,16 @@ func (rs *RecoveryScanner) failStaleRunningJobs(ctx context.Context, partitionID
 		batch := staleJobs[i:end]
 
 		for _, job := range batch {
+			// Per-job correlation context.
+			jobCtx := observability.WithCorrelation(ctx,
+				slog.String("tenant_id", job.TenantID.String()),
+				slog.String("schedule_id", job.ScheduleID.String()),
+				slog.String("job_id", job.ID.String()),
+			)
+			jobLogger := observability.LogFromContext(jobCtx)
+
 			if err := rs.failStaleJob(ctx, job); err != nil {
-				rs.logger.Error("failed to fail stale job",
-					"job_id", job.ID.String(),
-					"error", err,
-				)
+				jobLogger.Error("failed to fail stale job", "error", err)
 				continue // Best effort: continue with remaining jobs.
 			}
 			total++
@@ -164,12 +177,13 @@ func (rs *RecoveryScanner) failStaleJob(ctx context.Context, job *domain.Job) er
 
 // reDispatchQueuedJobs claims and dispatches orphaned queued jobs.
 func (rs *RecoveryScanner) reDispatchQueuedJobs(ctx context.Context, partitionIDs []int) (int, error) {
+	logger := observability.LogFromContext(ctx)
 	total := 0
 
 	for {
 		claimed, err := rs.jobStore.ClaimQueuedJobs(ctx, partitionIDs, rs.batchSize)
 		if err != nil {
-			rs.logger.Error("failed to claim queued jobs",
+			logger.Error("failed to claim queued jobs",
 				"partition_ids", partitionIDs,
 				"error", err,
 			)

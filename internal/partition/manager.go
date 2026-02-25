@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/tickengine/tick-engine/internal/observability"
 )
 
 // ownedLease tracks a held partition lease with its fencing token and expiry.
@@ -137,12 +139,22 @@ func (m *Manager) Stop(ctx context.Context) error {
 	<-m.doneCh
 
 	// 3. Release all leases immediately (per CONTEXT.md graceful shutdown).
+	// Count owned partitions before release for metric tracking.
+	m.mu.RLock()
+	releasedCount := len(m.owned)
+	m.mu.RUnlock()
+
 	if err := m.store.ReleaseAll(ctx, m.nodeID); err != nil {
 		m.logger.Error("failed to release all leases on shutdown",
 			"node_id", m.nodeID,
 			"error", err,
 		)
 		return fmt.Errorf("release all leases on shutdown: %w", err)
+	}
+
+	// Record lease churn for each released partition.
+	for i := 0; i < releasedCount; i++ {
+		observability.LeaseChurnTotal.WithLabelValues("released").Inc()
 	}
 
 	// 4. Clear owned map.
@@ -198,6 +210,7 @@ func (m *Manager) OnStaleToken(partitionID int) {
 	m.mu.Lock()
 	delete(m.owned, partitionID)
 	m.mu.Unlock()
+	observability.LeaseChurnTotal.WithLabelValues("expired").Inc()
 
 	// 2. Attempt re-acquisition.
 	token, err := m.store.Acquire(context.Background(), partitionID, m.nodeID, m.cfg.TTL)
@@ -217,6 +230,7 @@ func (m *Manager) OnStaleToken(partitionID int) {
 		ExpiresAt:    time.Now().Add(m.cfg.TTL),
 	}
 	m.mu.Unlock()
+	observability.LeaseChurnTotal.WithLabelValues("acquired").Inc()
 
 	m.logger.Info("re-acquired partition after stale token",
 		"node_id", m.nodeID,
@@ -285,6 +299,7 @@ func (m *Manager) renewCycle() {
 				"partition_id", pid,
 			)
 			delete(m.owned, pid)
+			observability.LeaseChurnTotal.WithLabelValues("expired").Inc()
 		}
 	}
 
@@ -301,6 +316,7 @@ func (m *Manager) renewCycle() {
 				"partition_id", pid,
 			)
 			delete(m.owned, pid)
+			observability.LeaseChurnTotal.WithLabelValues("released").Inc()
 		}
 	}
 
@@ -351,6 +367,7 @@ func (m *Manager) acquireTargetPartitions(ctx context.Context) {
 			ExpiresAt:    time.Now().Add(m.cfg.TTL),
 		}
 		m.mu.Unlock()
+		observability.LeaseChurnTotal.WithLabelValues("acquired").Inc()
 		acquired++
 	}
 
