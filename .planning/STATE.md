@@ -10,9 +10,9 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 ## Current Position
 
 Phase: 9 of 12 (DAG Runtime Resolution)
-Plan: 0 of ?
-Status: Phase 8 Complete
-Last activity: 2026-02-25 -- Completed 08-03-PLAN.md (Control Plane REST API)
+Plan: 1 of 3
+Status: Executing Phase 9
+Last activity: 2026-02-26 -- Completed 09-01-PLAN.md (DAG Domain Foundation)
 
 Progress: v1.0 [##########] 100% | v1.1 [######....] ~50%
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [######....] ~50%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 9
+- Total plans completed: 10
 - Average duration: 4.0min
-- Total execution time: 0.55 hours
+- Total execution time: 0.62 hours
 
 **By Phase (v1.1):**
 
@@ -35,7 +35,7 @@ Progress: v1.0 [##########] 100% | v1.1 [######....] ~50%
 | 6 - Observability Foundation | 3/3 | 12min | 4min |
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
 | 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
-| 9 - DAG Runtime Resolution | 0/? | -- | -- |
+| 9 - DAG Runtime Resolution | 1/3 | 4min | 4min |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
 | 12 - Data Retention | 0/? | -- | -- |
@@ -74,6 +74,9 @@ v1.1 architectural constraints:
 - [Phase 08]: CommandHub interface decouples control package from concrete ExecutorHub (dependency inversion)
 - [Phase 08]: Dispatch queue drain routes through ExecutorHub, falls back to in-process dispatcher if no WS executors
 - [Phase 08]: wsResultHandler bridges WS results to same transactional DB path as in-process dispatcher
+- [Phase 09]: No FKs from job_dependencies to jobs (hash-partitioned, consistent with dead_letters Phase 1 decision)
+- [Phase 09]: Per-edge gate_mode in job_dependencies (all/any/threshold) per user locked decision
+- [Phase 09]: validateEdge validates gate_mode and threshold_count > 0 at insertion time (fail fast)
 
 ### Pending Todos
 
@@ -92,6 +95,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-02-25
-Stopped at: Completed 08-03-PLAN.md (Control Plane REST API) -- Phase 8 complete
-Next step: Plan Phase 9 (DAG Runtime Resolution)
+Last session: 2026-02-26
+Stopped at: Completed 09-01-PLAN.md (DAG Domain Foundation)
+Next step: Execute 09-02-PLAN.md (DependencyResolver)

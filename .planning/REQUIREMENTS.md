@@ -23,9 +23,9 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### DAG Resolution (DAG)
 
-- [ ] **DAG-01**: Jobs with upstream dependencies enter `pending_deps` state and transition to `queued` when all upstreams succeed
-- [ ] **DAG-02**: "Any" resolution mode unblocks downstream when first upstream completes successfully
-- [ ] **DAG-03**: "Threshold" resolution mode unblocks downstream when N-of-M upstreams complete
+- [x] **DAG-01**: Jobs with upstream dependencies enter `pending_deps` state and transition to `queued` when all upstreams succeed
+- [x] **DAG-02**: "Any" resolution mode unblocks downstream when first upstream completes successfully
+- [x] **DAG-03**: "Threshold" resolution mode unblocks downstream when N-of-M upstreams complete
 - [ ] **DAG-04**: Jobs stuck in `pending_deps` beyond configurable timeout transition to `dep_failed`
 
 ### Backpressure (BKPR)
@@ -114,9 +114,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | WSKT-02 | Phase 8 | Complete |
 | WSKT-03 | Phase 8 | Complete |
 | WSKT-04 | Phase 8 | Complete |
-| DAG-01 | Phase 9 | Pending |
-| DAG-02 | Phase 9 | Pending |
-| DAG-03 | Phase 9 | Pending |
+| DAG-01 | Phase 9 | Complete |
+| DAG-02 | Phase 9 | Complete |
+| DAG-03 | Phase 9 | Complete |
 | DAG-04 | Phase 9 | Pending |
 | BKPR-01 | Phase 10 | Pending |
 | BKPR-02 | Phase 10 | Pending |
