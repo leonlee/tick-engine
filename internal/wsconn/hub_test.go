@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/tickengine/tick-engine/internal/observability"
 )
 
 // testHubConfig returns a HubConfig tuned for fast test execution.
@@ -533,4 +535,149 @@ type resultHandlerFunc func(ctx context.Context, result *ResultMessage) error
 
 func (f resultHandlerFunc) HandleResult(ctx context.Context, result *ResultMessage) error {
 	return f(ctx, result)
+}
+
+// --- Metric Tests ---
+
+func TestHintsDispatchedMetric(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+	sendRegister(t, ws, "exec-metric-disp", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	before := testutil.ToFloat64(observability.HintsDispatched.WithLabelValues("tenant-m1"))
+
+	hint := &HintMessage{
+		HintID:        "hint-metric-1",
+		JobID:         "job-m1",
+		ScheduleID:    "sched-m1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+		TenantID:      "tenant-m1",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+
+	after := testutil.ToFloat64(observability.HintsDispatched.WithLabelValues("tenant-m1"))
+	if delta := after - before; delta != 1 {
+		t.Errorf("HintsDispatched delta = %v, want 1", delta)
+	}
+}
+
+func TestHintsAckedMetric(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	ws := dialWS(t, server, "test-token")
+	defer ws.Close()
+	sendRegister(t, ws, "exec-metric-ack", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch a hint.
+	hint := &HintMessage{
+		HintID:        "hint-metric-ack1",
+		JobID:         "job-ma1",
+		ScheduleID:    "sched-ma1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+		TenantID:      "tenant-ma1",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+	readHint(t, ws, 2*time.Second)
+
+	before := testutil.ToFloat64(observability.HintsAcked.WithLabelValues("tenant-ma1", "accepted"))
+
+	// Send hint ack.
+	ack := HintAckMessage{
+		HintID: "hint-metric-ack1",
+		Status: "accepted",
+	}
+	data, err := EncodeMessage(MsgTypeHintAck, ack)
+	if err != nil {
+		t.Fatalf("encode ack: %v", err)
+	}
+	if err := ws.WriteMessage(websocket.TextMessage, data); err != nil {
+		t.Fatalf("write ack: %v", err)
+	}
+
+	// Wait for hub to process.
+	time.Sleep(200 * time.Millisecond)
+
+	after := testutil.ToFloat64(observability.HintsAcked.WithLabelValues("tenant-ma1", "accepted"))
+	if delta := after - before; delta != 1 {
+		t.Errorf("HintsAcked delta = %v, want 1", delta)
+	}
+}
+
+func TestExecutorReconnectionsMetric(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect and register.
+	ws := dialWS(t, server, "test-token")
+	sendRegister(t, ws, "exec-metric-recon", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	// Dispatch a hint to establish inflight state.
+	hint := &HintMessage{
+		HintID:        "hint-metric-recon1",
+		JobID:         "job-mr1",
+		ScheduleID:    "sched-mr1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+		TenantID:      "tenant-mr1",
+	}
+	if err := hub.DispatchHint(hint); err != nil {
+		t.Fatalf("dispatch hint: %v", err)
+	}
+	readHint(t, ws, 2*time.Second)
+
+	before := testutil.ToFloat64(observability.ExecutorReconnections)
+
+	// Disconnect to trigger grace period.
+	ws.Close()
+	time.Sleep(100 * time.Millisecond)
+
+	// Reconnect within grace period.
+	ws2 := dialWS(t, server, "test-token")
+	defer ws2.Close()
+	sendRegister(t, ws2, "exec-metric-recon", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	after := testutil.ToFloat64(observability.ExecutorReconnections)
+	if delta := after - before; delta != 1 {
+		t.Errorf("ExecutorReconnections delta = %v, want 1", delta)
+	}
+	_ = hub
+}
+
+func TestGracePeriodExpirationsMetric(t *testing.T) {
+	auth := NewStaticTokenValidator("test-token")
+	hub, server, cleanup := testHub(t, auth, nil)
+	defer cleanup()
+
+	// Connect and register.
+	ws := dialWS(t, server, "test-token")
+	sendRegister(t, ws, "exec-metric-grace", nil, 5)
+	time.Sleep(100 * time.Millisecond)
+
+	before := testutil.ToFloat64(observability.GracePeriodExpirations)
+
+	// Disconnect.
+	ws.Close()
+
+	// Wait for grace period to expire (500ms + buffer).
+	time.Sleep(800 * time.Millisecond)
+
+	after := testutil.ToFloat64(observability.GracePeriodExpirations)
+	if delta := after - before; delta != 1 {
+		t.Errorf("GracePeriodExpirations delta = %v, want 1", delta)
+	}
+	_ = hub
 }

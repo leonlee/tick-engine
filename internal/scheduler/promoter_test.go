@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
 
@@ -240,6 +243,74 @@ func TestPromoter_Run_RespondsToPoll(t *testing.T) {
 	if got := atomic.LoadInt32(&callCount); got < 2 {
 		t.Errorf("expected at least 2 promote calls (initial + poll), got %d", got)
 	}
+}
+
+// TestPromotionLatencyMetric verifies that Promote records PromotionLatency.
+func TestPromotionLatencyMetric(t *testing.T) {
+	// Create entries with a ScheduledTime in the past so latency is positive.
+	testEntries := []*repository.PromotionEntry{
+		{
+			JobID:          ulid.Make(),
+			TenantID:       ulid.Make(),
+			ScheduleID:     ulid.Make(),
+			OccurrenceID:   ulid.Make(),
+			ScheduledTime:  time.Now().UTC().Add(-5 * time.Second),
+			HandlerRef:     "test-handler",
+			Payload:        json.RawMessage(`{}`),
+			TimeoutMs:      30000,
+			IdempotencyKey: "key-lat",
+			PartitionID:    99,
+			RetryConfig:    json.RawMessage(`{}`),
+			CreatedAt:      time.Now().UTC(),
+		},
+	}
+	store := &mockPromotionStore{
+		queryUpcomingJobsFn: func(_ context.Context, _ int, _, _ time.Time, _ int) ([]*repository.PromotionEntry, error) {
+			return testEntries, nil
+		},
+	}
+
+	p := NewPromoter(PromoterConfig{
+		LookaheadWindow: 2 * time.Minute,
+		PollInterval:    10 * time.Second,
+	}, 99, store, promoterTestLogger())
+
+	beforeCount := histogramSampleCount(t, observability.PromotionLatency, "99")
+
+	_, err := p.Promote(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	afterCount := histogramSampleCount(t, observability.PromotionLatency, "99")
+	if delta := afterCount - beforeCount; delta != 1 {
+		t.Errorf("PromotionLatency sample count delta = %d, want 1", delta)
+	}
+}
+
+// histogramSampleCount collects from a HistogramVec and returns the sample_count
+// for the given partition_id label value.
+func histogramSampleCount(t *testing.T, hv *prometheus.HistogramVec, partitionID string) uint64 {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 100)
+	hv.Collect(ch)
+	close(ch)
+
+	for m := range ch {
+		d := &dto.Metric{}
+		if err := m.Write(d); err != nil {
+			continue
+		}
+		if d.Histogram == nil {
+			continue
+		}
+		for _, lp := range d.Label {
+			if lp.GetName() == "partition_id" && lp.GetValue() == partitionID {
+				return d.Histogram.GetSampleCount()
+			}
+		}
+	}
+	return 0
 }
 
 // TestPromoter_Notify_NonBlocking verifies that Notify does not block

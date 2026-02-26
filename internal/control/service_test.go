@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/wsconn"
 )
 
@@ -293,6 +295,27 @@ func TestCommandIdempotency(t *testing.T) {
 	}
 	if status.Status == "" {
 		t.Error("CommandStatus missing status")
+	}
+}
+
+func TestControlCommandsIssuedMetric(t *testing.T) {
+	svc, _ := newTestService()
+
+	before := testutil.ToFloat64(observability.ControlCommandsIssued.WithLabelValues("pause"))
+
+	cmd := &wsconn.ControlCommand{
+		Action:     "pause",
+		TargetType: "schedule",
+		TargetID:   "sched-metric-1",
+		Version:    1,
+	}
+	if err := svc.Accept(context.Background(), cmd); err != nil {
+		t.Fatalf("Accept returned error: %v", err)
+	}
+
+	after := testutil.ToFloat64(observability.ControlCommandsIssued.WithLabelValues("pause"))
+	if delta := after - before; delta != 1 {
+		t.Errorf("ControlCommandsIssued('pause') delta = %v, want 1", delta)
 	}
 }
 

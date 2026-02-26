@@ -10,8 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
 
@@ -635,6 +639,57 @@ func TestNewDependencyResolver_DefaultPriorityBoost(t *testing.T) {
 	if resolver.maxCascadeDepth != 100 {
 		t.Errorf("expected maxCascadeDepth=100, got %d", resolver.maxCascadeDepth)
 	}
+}
+
+func TestForceResolveMetrics(t *testing.T) {
+	depStore := newMockDepStore()
+	jobUpdater := &mockJobUpdater{}
+	resolver := newResolver(depStore, jobUpdater)
+
+	beforeResolved := testutil.ToFloat64(observability.DepResolvedTotal.WithLabelValues("force_resolved"))
+	beforeLatencyCount := histogramSampleCount(t, observability.DepResolutionLatency)
+
+	err := resolver.ForceResolve(context.Background(), "job-fr-1", "sched-fr-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	afterResolved := testutil.ToFloat64(observability.DepResolvedTotal.WithLabelValues("force_resolved"))
+	if delta := afterResolved - beforeResolved; delta != 1 {
+		t.Errorf("DepResolvedTotal('force_resolved') delta = %v, want 1", delta)
+	}
+
+	afterLatencyCount := histogramSampleCount(t, observability.DepResolutionLatency)
+	if afterLatencyCount <= beforeLatencyCount {
+		t.Errorf("DepResolutionLatency sample count did not increase: before=%d after=%d", beforeLatencyCount, afterLatencyCount)
+	}
+
+	// Verify the transition was recorded.
+	jobUpdater.mu.Lock()
+	defer jobUpdater.mu.Unlock()
+	if len(jobUpdater.transitions) != 1 {
+		t.Fatalf("expected 1 transition, got %d", len(jobUpdater.transitions))
+	}
+	tr := jobUpdater.transitions[0]
+	if tr.from != domain.JobStatePendingDeps || tr.to != domain.JobStateQueued {
+		t.Errorf("expected pending_deps->queued, got %s->%s", tr.from, tr.to)
+	}
+}
+
+// histogramSampleCount returns the current sample count of a Histogram.
+func histogramSampleCount(t *testing.T, h prometheus.Histogram) uint64 {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 1)
+	h.Collect(ch)
+	m := <-ch
+	d := &dto.Metric{}
+	if err := m.Write(d); err != nil {
+		t.Fatalf("write metric: %v", err)
+	}
+	if d.Histogram == nil {
+		t.Fatal("expected histogram metric")
+	}
+	return d.Histogram.GetSampleCount()
 }
 
 // Compile-time interface checks.
