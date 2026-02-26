@@ -18,16 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 10 - Backpressure
+**Current focus:** Phase 11 - History API
 
 ## Current Position
 
-Phase: 10 of 12 (Backpressure) -- Plan 2/2 Complete
-Plan: 2 of 2
-Status: Phase 10 Complete
-Last activity: 2026-02-26 -- Completed 10-02-PLAN.md (Materializer integration, executor capacity, stale detection)
+Phase: 11 of 12 (History API) -- Plan 1/2 Complete
+Plan: 1 of 2
+Status: Executing Phase 11
+Last activity: 2026-02-26 -- Completed 11-01-PLAN.md (History repository and service layers)
 
-Progress: v1.0 [##########] 100% | v1.1 [#########.] ~80%
+Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
 
 ## Performance Metrics
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~80%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 17
-- Average duration: 5.3min
-- Total execution time: 1.56 hours
+- Total plans completed: 18
+- Average duration: 5.2min
+- Total execution time: 1.61 hours
 
 **By Phase (v1.1):**
 
@@ -51,7 +51,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~80%
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
-| 11 - History API | 0/? | -- | -- |
+| 11 - History API | 1/2 | 3min | 3min |
 | 12 - Data Retention | 0/? | -- | -- |
 
 ## Accumulated Context
@@ -113,6 +113,9 @@ v1.1 architectural constraints:
 - [Phase 10]: HintAckMessage InFlight/MaxSlots with omitempty for backward compat with old executors
 - [Phase 10]: Stale capacity threshold = 2x PingInterval; zero lastCapacityAt not treated as stale
 - [Phase 10]: Executor sends len(sem) as InFlight approximation for capacity-based routing
+- [Phase 11]: Cursor-based pagination with (scheduled_time, job_id) composite key for stable descending ordering
+- [Phase 11]: limit+1 fetch pattern for has_more instead of COUNT(*) OVER() to avoid full-scan cost on hash-partitioned tables
+- [Phase 11]: scanHistoryJobRow defined in history.go (matching scanJobRow column order) since scanJobRow is unexported
 
 ### Pending Todos
 
@@ -132,5 +135,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 10-02-PLAN.md (Materializer integration, executor capacity, stale detection)
-Next step: Phase 10 complete. Execute Phase 11 (History API)
+Stopped at: Completed 11-01-PLAN.md (History repository and service layers)
+Next step: Execute 11-02-PLAN.md (History API handler and route registration)

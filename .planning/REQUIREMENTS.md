@@ -49,8 +49,8 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### History (HIST)
 
-- [ ] **HIST-01**: API to query job history with filtering by tenant, schedule, status, and time range
-- [ ] **HIST-02**: API to query run history and view job detail with full run history
+- [x] **HIST-01**: API to query job history with filtering by tenant, schedule, status, and time range
+- [x] **HIST-02**: API to query run history and view job detail with full run history
 
 ### Retention (RETN)
 
@@ -128,8 +128,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-02 | Phase 6 | Complete |
 | OBSV-03 | Phase 6 | Complete |
 | OBSV-04 | Phase 6 | Complete |
-| HIST-01 | Phase 11 | Pending |
-| HIST-02 | Phase 11 | Pending |
+| HIST-01 | Phase 11 | Complete |
+| HIST-02 | Phase 11 | Complete |
 | RETN-01 | Phase 12 | Pending |
 | RETN-02 | Phase 12 | Pending |
 
