@@ -171,3 +171,18 @@ func RegisterDeadLetterRoutes(r chi.Router, dlHandler *handler.DeadLetterHandler
 		})
 	})
 }
+
+// RegisterHistoryRoutes adds history API endpoints to an existing router.
+// Called from main.go after the router is created because history handlers
+// depend on repositories wired separately from the standard API dependency graph.
+func RegisterHistoryRoutes(r chi.Router, historyHandler *handler.HistoryHandler, deps Dependencies) {
+	r.Route("/v1/history", func(r chi.Router) {
+		r.Use(customMiddleware.TenantRequired(deps.TenantRepo))
+		r.Use(deps.RateLimiter.Handler)
+
+		r.Get("/jobs", historyHandler.ListJobs)
+		r.Route("/jobs/{jobId}", func(r chi.Router) {
+			r.Get("/", historyHandler.GetJobDetail)
+		})
+	})
+}

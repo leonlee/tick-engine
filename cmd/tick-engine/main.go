@@ -365,6 +365,13 @@ func main() {
 	deadLetterHandler := handler.NewDeadLetterHandler(deadLetterService, logger)
 	api.RegisterDeadLetterRoutes(router, deadLetterHandler, deps)
 
+	// History API endpoints (under /v1 with tenant middleware).
+	historyRepo := repository.NewHistoryRepository(pools.General)
+	historyService := service.NewHistoryService(historyRepo, runRepo, logger)
+	historyHandler := handler.NewHistoryHandler(historyService, logger)
+	api.RegisterHistoryRoutes(router, historyHandler, deps)
+	logger.Info("history API routes registered")
+
 	// 7.7 Control plane wiring.
 	commandService := control.NewCommandService(executorHub, time.Duration(cfg.Control.DefaultTTLSeconds)*time.Second, logger)
 	commandService.SetForceResolver(depResolver) // DAG force-resolve via control plane
