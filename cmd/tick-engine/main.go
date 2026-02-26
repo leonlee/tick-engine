@@ -49,9 +49,10 @@ func (a *dispatcherAdapter) Dispatch(ctx context.Context, job *domain.Job, handl
 // wsResultHandler bridges WebSocket executor results to the dispatch layer's
 // DB persistence path. It implements wsconn.ResultHandler.
 type wsResultHandler struct {
-	jobStore dispatch.JobStore
-	txPool   dispatch.TxBeginner
-	logger   *slog.Logger
+	jobStore       dispatch.JobStore
+	txPool         dispatch.TxBeginner
+	completionHook dispatch.CompletionHook // nil-safe: set after construction
+	logger         *slog.Logger
 }
 
 func (h *wsResultHandler) HandleResult(ctx context.Context, result *wsconn.ResultMessage) error {
@@ -77,6 +78,21 @@ func (h *wsResultHandler) HandleResult(ctx context.Context, result *wsconn.Resul
 
 	// Decrement queue depth gauge (matches materializer increment).
 	observability.QueueDepth.WithLabelValues("").Dec()
+
+	// Notify DAG resolver of WebSocket result completion.
+	if h.completionHook != nil {
+		finalState := domain.JobStateSucceeded
+		if result.Status != "succeeded" {
+			finalState = domain.JobStateFailed
+		}
+		// Pass empty tenantID; the resolver can query it when needed.
+		if err := h.completionHook.OnJobCompleted(ctx, result.JobID, result.ScheduleID, "", finalState); err != nil {
+			h.logger.Error("completion hook failed on ws result",
+				"job_id", result.JobID,
+				"error", err,
+			)
+		}
+	}
 
 	h.logger.Debug("ws result persisted",
 		"job_id", result.JobID,

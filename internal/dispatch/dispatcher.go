@@ -99,6 +99,22 @@ type Dispatcher struct {
 	sem        chan struct{} // Per-executor capacity semaphore
 	activeJobs sync.Map     // jobID string -> *activeJob
 	wg         sync.WaitGroup
+
+	// completionHook is called after a job reaches a terminal state.
+	// Used by DAG resolver to propagate completion to downstream dependents.
+	// Nil-safe: if nil, no hook is called (backward compatible).
+	completionHook CompletionHook
+}
+
+// CompletionHook is called after a job transitions to a terminal state.
+// Implementations should be safe for concurrent use.
+type CompletionHook interface {
+	OnJobCompleted(ctx context.Context, jobID, scheduleID, tenantID string, finalState domain.State) error
+}
+
+// SetCompletionHook configures the DAG completion hook.
+func (d *Dispatcher) SetCompletionHook(hook CompletionHook) {
+	d.completionHook = hook
 }
 
 // NewDispatcher creates a new Dispatcher with the given configuration and dependencies.
@@ -498,6 +514,18 @@ func (d *Dispatcher) handleSuccess(ctx context.Context, job *domain.Job, runID *
 	// Decrement queue depth on job completion.
 	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
 
+	// Notify DAG resolver of successful completion.
+	if d.completionHook != nil {
+		if err := d.completionHook.OnJobCompleted(ctx, jobID, scheduleID, job.TenantID.String(), domain.JobStateSucceeded); err != nil {
+			d.logger.Error("completion hook failed",
+				"job_id", jobID,
+				"error", err,
+			)
+			// Non-fatal: job already committed as succeeded.
+			// Downstream resolution will be picked up by timeout sweep as fallback.
+		}
+	}
+
 	d.logger.Info("job completed successfully",
 		"job_id", jobID,
 	)
@@ -653,6 +681,16 @@ func (d *Dispatcher) handleDeadLetter(ctx context.Context, job *domain.Job, resu
 
 	// Decrement queue depth on dead-letter (terminal state).
 	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+
+	// Notify DAG resolver of dead-letter completion.
+	if d.completionHook != nil {
+		if err := d.completionHook.OnJobCompleted(ctx, jobID, scheduleID, job.TenantID.String(), domain.JobStateDeadLettered); err != nil {
+			d.logger.Error("completion hook failed on dead-letter",
+				"job_id", jobID,
+				"error", err,
+			)
+		}
+	}
 
 	d.logger.Warn("job dead-lettered",
 		"job_id", jobID,
