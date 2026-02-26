@@ -3,12 +3,12 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Runtime Engine
 status: in-progress
-last_updated: "2026-02-26T10:20:22Z"
+last_updated: "2026-02-26T10:35:32Z"
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 17
-  completed_plans: 16
+  completed_plans: 17
 ---
 
 # Project State
@@ -22,12 +22,12 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 10 of 12 (Backpressure) -- Plan 1/2 Complete
-Plan: 1 of 2
-Status: Executing Phase 10
-Last activity: 2026-02-26 -- Completed 10-01-PLAN.md (Backpressure foundation: config, tracker, monitor)
+Phase: 10 of 12 (Backpressure) -- Plan 2/2 Complete
+Plan: 2 of 2
+Status: Phase 10 Complete
+Last activity: 2026-02-26 -- Completed 10-02-PLAN.md (Materializer integration, executor capacity, stale detection)
 
-Progress: v1.0 [##########] 100% | v1.1 [#########.] ~75%
+Progress: v1.0 [##########] 100% | v1.1 [#########.] ~80%
 
 ## Performance Metrics
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~75%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 16
-- Average duration: 5.1min
-- Total execution time: 1.36 hours
+- Total plans completed: 17
+- Average duration: 5.3min
+- Total execution time: 1.56 hours
 
 **By Phase (v1.1):**
 
@@ -50,7 +50,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~75%
 | 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
-| 10 - Backpressure | 1/2 | 5min | 5min |
+| 10 - Backpressure | 2/2 | 17min | 8.5min |
 | 11 - History API | 0/? | -- | -- |
 | 12 - Data Retention | 0/? | -- | -- |
 
@@ -109,6 +109,10 @@ v1.1 architectural constraints:
 - [Phase 10]: Global ceiling (10,000 total queued jobs) suppresses ALL tenants as system-level protection
 - [Phase 10]: Zero-value backpressure overrides in TenantQuotaConfig mean 'use system default'
 - [Phase 10]: executor_id added to AllowedLabels for executor slot metrics (bounded <100, low cardinality)
+- [Phase 10]: bpChecker/depthTracker nil-safe optional fields: nil = no backpressure (backward compat)
+- [Phase 10]: HintAckMessage InFlight/MaxSlots with omitempty for backward compat with old executors
+- [Phase 10]: Stale capacity threshold = 2x PingInterval; zero lastCapacityAt not treated as stale
+- [Phase 10]: Executor sends len(sem) as InFlight approximation for capacity-based routing
 
 ### Pending Todos
 
@@ -128,5 +132,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 10-01-PLAN.md (Backpressure foundation: config, tracker, monitor)
-Next step: Execute 10-02-PLAN.md (Materializer integration)
+Stopped at: Completed 10-02-PLAN.md (Materializer integration, executor capacity, stale detection)
+Next step: Phase 10 complete. Execute Phase 11 (History API)
