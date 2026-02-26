@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/tickengine/tick-engine/internal/backpressure"
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
@@ -196,6 +197,8 @@ func TestMaterializer_NoOwnedPartitions(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -239,6 +242,8 @@ func TestMaterializer_NoDueSchedules(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -303,6 +308,8 @@ func TestMaterializer_BasicCronMaterialization(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -384,6 +391,8 @@ func TestMaterializer_MisfireSkip(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -451,6 +460,8 @@ func TestMaterializer_MisfireClamp(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -526,6 +537,8 @@ func TestMaterializer_DuplicateOccurrence(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -604,6 +617,8 @@ func TestMaterializer_OneTimeCompletion(t *testing.T) {
 		&mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return mTx, nil }},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -644,6 +659,8 @@ func TestMaterializer_StalePartition(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -671,6 +688,8 @@ func TestMaterializer_StopCleanly(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -740,6 +759,8 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher in tests
 		nil, // no notifier in tests
+		nil, // no bpChecker in tests
+		nil, // no depthTracker in tests
 		testLogger(),
 	)
 
@@ -801,6 +822,8 @@ func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
 		&mockTxBeginner{},
 		nil, // no dispatcher
 		nil, // no notifier
+		nil, // no bpChecker
+		nil, // no depthTracker
 		testLogger(),
 	)
 
@@ -811,5 +834,163 @@ func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
 	}
 	if jobInserted.HandlerRef != "my-handler" {
 		t.Errorf("expected job HandlerRef %q, got %q", "my-handler", jobInserted.HandlerRef)
+	}
+}
+
+// --- Backpressure tests ---
+
+// mockBPChecker implements backpressure.QueueDepthChecker for testing.
+type mockBPChecker struct {
+	suppress bool
+	depth    int
+}
+
+func (m *mockBPChecker) ShouldSuppress(tenantID string) (bool, int) {
+	return m.suppress, m.depth
+}
+
+func TestProcessSchedule_BackpressureSuppresses(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	var jobCreated bool
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	jobWriter := &mockJobWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Job) (bool, error) {
+			jobCreated = true
+			return true, nil
+		},
+	}
+
+	bpChecker := &mockBPChecker{suppress: true, depth: 1500}
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 100}}
+			},
+		},
+		querier,
+		&mockOccurrenceWriter{},
+		jobWriter,
+		&mockTxBeginner{},
+		nil, // no dispatcher
+		nil, // no notifier
+		bpChecker,
+		nil, // no depthTracker
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	if jobCreated {
+		t.Error("expected NO job to be created when backpressure suppresses")
+	}
+}
+
+func TestProcessSchedule_BackpressureAllows(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	var jobCreated bool
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	jobWriter := &mockJobWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Job) (bool, error) {
+			jobCreated = true
+			return true, nil
+		},
+	}
+
+	bpChecker := &mockBPChecker{suppress: false, depth: 200}
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 100}}
+			},
+		},
+		querier,
+		&mockOccurrenceWriter{},
+		jobWriter,
+		&mockTxBeginner{},
+		nil, // no dispatcher
+		nil, // no notifier
+		bpChecker,
+		nil, // no depthTracker
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	if !jobCreated {
+		t.Error("expected job to be created when backpressure allows")
+	}
+}
+
+func TestProcessSchedule_DepthTrackerUsed(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	tracker := backpressure.NewQueueDepthTracker()
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 100}}
+			},
+		},
+		querier,
+		&mockOccurrenceWriter{},
+		&mockJobWriter{},
+		&mockTxBeginner{},
+		nil, // no dispatcher
+		nil, // no notifier
+		nil, // no bpChecker
+		tracker,
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	tenantID := def.TenantID.String()
+	depth := tracker.Get(tenantID)
+	if depth != 1 {
+		t.Errorf("expected tracker depth 1 for tenant %s, got %d", tenantID, depth)
 	}
 }

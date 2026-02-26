@@ -383,7 +383,7 @@ func main() {
 		BatchSize:        cfg.Scheduler.BatchSize,
 		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
 		MaxCatchupWindow: 24 * time.Hour,
-	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, logger)
+	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, nil, nil, logger)
 
 	go func() {
 		if err := materializer.Run(ctx); err != nil && err != context.Canceled {

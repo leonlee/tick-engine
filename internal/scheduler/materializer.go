@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/tickengine/tick-engine/internal/backpressure"
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/partition"
@@ -73,17 +74,19 @@ type MaterializerConfig struct {
 // partitions owned by this node, materializing occurrences, and creating
 // jobs with at-least-once delivery semantics.
 type Materializer struct {
-	cfg        MaterializerConfig
-	owner      PartitionOwner
-	querier    ScheduleQuerier
-	occWriter  OccurrenceWriter
-	jobWriter  JobWriter
-	txPool     TxBeginner
-	dispatcher JobDispatcher    // Optional: nil-safe for backward compatibility in tests
-	notifier   PromoterNotifier // Optional: nil-safe. Phase 7+: jobs flow through wheel.
-	logger     *slog.Logger
-	stopCh     chan struct{}
-	doneCh     chan struct{}
+	cfg          MaterializerConfig
+	owner        PartitionOwner
+	querier      ScheduleQuerier
+	occWriter    OccurrenceWriter
+	jobWriter    JobWriter
+	txPool       TxBeginner
+	dispatcher   JobDispatcher                  // Optional: nil-safe for backward compatibility in tests
+	notifier     PromoterNotifier               // Optional: nil-safe. Phase 7+: jobs flow through wheel.
+	bpChecker    backpressure.QueueDepthChecker  // Optional: nil = no backpressure
+	depthTracker *backpressure.QueueDepthTracker // Optional: nil = use direct gauge (backward compat)
+	logger       *slog.Logger
+	stopCh       chan struct{}
+	doneCh       chan struct{}
 }
 
 // NewMaterializer creates a new Materializer service.
@@ -91,6 +94,10 @@ type Materializer struct {
 // (preserving backward compatibility for tests).
 // The notifier parameter is optional: if non-nil, the materializer notifies the
 // wheel system after job creation instead of dispatching directly (Phase 7+).
+// The bpChecker parameter is optional: if non-nil, the materializer checks
+// backpressure before creating jobs and suppresses materialization when active.
+// The depthTracker parameter is optional: if non-nil, QueueDepth updates are
+// routed through the tracker instead of the direct Prometheus gauge.
 func NewMaterializer(
 	cfg MaterializerConfig,
 	owner PartitionOwner,
@@ -100,23 +107,27 @@ func NewMaterializer(
 	txPool TxBeginner,
 	dispatcher JobDispatcher,
 	notifier PromoterNotifier,
+	bpChecker backpressure.QueueDepthChecker,
+	depthTracker *backpressure.QueueDepthTracker,
 	logger *slog.Logger,
 ) *Materializer {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Materializer{
-		cfg:        cfg,
-		owner:      owner,
-		querier:    querier,
-		occWriter:  occWriter,
-		jobWriter:  jobWriter,
-		txPool:     txPool,
-		dispatcher: dispatcher,
-		notifier:   notifier,
-		logger:     logger,
-		stopCh:     make(chan struct{}),
-		doneCh:     make(chan struct{}),
+		cfg:          cfg,
+		owner:        owner,
+		querier:      querier,
+		occWriter:    occWriter,
+		jobWriter:    jobWriter,
+		txPool:       txPool,
+		dispatcher:   dispatcher,
+		notifier:     notifier,
+		bpChecker:    bpChecker,
+		depthTracker: depthTracker,
+		logger:       logger,
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
 	}
 }
 
@@ -212,6 +223,18 @@ func (m *Materializer) processSchedule(
 		return nil
 	}
 
+	// Backpressure check: suppress materialization if tenant or global ceiling exceeded.
+	if m.bpChecker != nil {
+		suppressed, depth := m.bpChecker.ShouldSuppress(def.TenantID.String())
+		if suppressed {
+			logger.Info("materialization suppressed by backpressure",
+				"queue_depth", depth,
+			)
+			observability.BackpressureSuppressions.WithLabelValues(def.TenantID.String()).Inc()
+			return nil // Skip this schedule; next tick re-evaluates
+		}
+	}
+
 	// Determine grace window: per-schedule or global default.
 	graceMs := m.cfg.DefaultGraceMs
 	if def.GraceWindowMs != nil {
@@ -271,7 +294,11 @@ func (m *Materializer) processSchedule(
 				return fmt.Errorf("insert job: %w", err)
 			}
 			createdJobs = append(createdJobs, job)
-			observability.QueueDepth.WithLabelValues(def.TenantID.String()).Inc()
+			if m.depthTracker != nil {
+				m.depthTracker.Inc(def.TenantID.String())
+			} else {
+				observability.QueueDepth.WithLabelValues(def.TenantID.String()).Inc()
+			}
 		}
 
 		// Log misfire decision.
