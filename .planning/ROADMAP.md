@@ -36,6 +36,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - [x] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
 - [x] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
 - [x] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
+- [ ] **Phase 9.1: Integration & Metrics Polish** - Wire uncalled metrics, fix gauge accounting, replace string literals with domain constants, add correlation logging, and fix shutdown race (INSERTED — gap closure)
 - [ ] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation
 - [ ] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range
 - [ ] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods
@@ -107,6 +108,23 @@ Plans:
 - [x] 09-02-PLAN.md — DependencyResolver with all/any/threshold gate evaluation, failure cascading, CompletionHook wiring (TDD)
 - [x] 09-03-PLAN.md — DepTimeoutSweep, force-resolve control extension, DAG metrics, main.go integration
 
+### Phase 9.1: Integration & Metrics Polish
+**Goal**: Fix integration gaps and tech debt in completed phases (6-9) before proceeding to new feature work — wire uncalled metrics, fix accounting bugs, enforce type safety, add correlation logging, and close shutdown race
+**Depends on**: Phase 9 (all completed phases must be done)
+**Requirements**: Hardens OBSV-03, DAG-01, DAG-04, WSKT-02, WSKT-04 (all already satisfied — this phase addresses integration warnings and tech debt)
+**Gap Closure:** Closes integration issues from v1.1 milestone audit
+**Success Criteria** (what must be TRUE):
+  1. All registered Prometheus metrics have at least one call site recording values (PromotionLatency, HintsDispatched, HintsAcked, ExecutorReconnections, GracePeriodExpirations, ControlCommandsIssued, ForceResolve counters)
+  2. PendingDepsGauge is incremented when a job enters `pending_deps` and decremented on resolution — gauge never goes negative
+  3. `sweep.go` uses `domain.StatePendingDeps` and `domain.StateDepFailed` constants instead of string literals
+  4. All Phase 7/8/9 hot-path log lines use `observability.WithCorrelation` instead of bare `slog`
+  5. Drain goroutine has a done-channel and completes before `executorHub.Stop()` is called during shutdown
+**Plans**: TBD
+
+Plans:
+- [ ] 09.1-01: TBD
+- [ ] 09.1-02: TBD
+
 ### Phase 10: Backpressure
 **Goal**: The system throttles job creation and dispatch under load, preventing queue explosion while maintaining tenant isolation
 **Depends on**: Phase 7 (wheel dispatch rate), Phase 8 (WebSocket capacity reporting), Phase 9 (complete dispatch path)
@@ -148,7 +166,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
+Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12
 (Decimal phases, if inserted, execute between their surrounding integers.)
 
 | Phase | Milestone | Plans Complete | Status | Completed |
@@ -165,6 +183,7 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
 | 7. Two-Tier Time Wheel | v1.1 | 3/3 | Complete | 2026-02-25 |
 | 8. WebSocket Dispatch and Control Plane | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 9. DAG Runtime Resolution | v1.1 | Complete    | 2026-02-26 | 2026-02-26 |
+| 9.1. Integration & Metrics Polish | v1.1 | 0/? | Not started | - |
 | 10. Backpressure | v1.1 | 0/? | Not started | - |
 | 11. History API | v1.1 | 0/? | Not started | - |
 | 12. Data Retention | v1.1 | 0/? | Not started | - |
