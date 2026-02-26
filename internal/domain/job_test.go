@@ -28,6 +28,10 @@ func TestJobTransitionTo_ValidTransitions(t *testing.T) {
 		// From failed (retry)
 		{"failed to queued", JobStateFailed, JobStateQueued},
 		{"failed to dead_lettered", JobStateFailed, JobStateDeadLettered},
+		// From pending_deps (DAG resolution)
+		{"pending_deps to queued", JobStatePendingDeps, JobStateQueued},
+		{"pending_deps to dep_failed", JobStatePendingDeps, JobStateDepFailed},
+		{"pending_deps to cancelled", JobStatePendingDeps, JobStateCancelled},
 	}
 
 	for _, tt := range tests {
@@ -73,6 +77,11 @@ func TestJobTransitionTo_InvalidTransitions(t *testing.T) {
 		{"failed to running", JobStateFailed, JobStateRunning},
 		{"failed to paused", JobStateFailed, JobStatePaused},
 		{"failed to cancelled", JobStateFailed, JobStateCancelled},
+		// Invalid: pending_deps cannot skip to running
+		{"pending_deps to running", JobStatePendingDeps, JobStateRunning},
+		// Invalid: dep_failed is terminal
+		{"dep_failed to queued", JobStateDepFailed, JobStateQueued},
+		{"dep_failed to pending_deps", JobStateDepFailed, JobStatePendingDeps},
 	}
 
 	for _, tt := range tests {
@@ -106,6 +115,7 @@ func TestJobTransitionTo_TerminalStates(t *testing.T) {
 		JobStateTimedOut,
 		JobStateDeadLettered,
 		JobStateSkipped,
+		JobStateDepFailed,
 	}
 
 	for _, terminal := range terminalStates {
@@ -122,7 +132,7 @@ func TestJobTransitionTo_TerminalStates(t *testing.T) {
 			allStates := []State{
 				JobStateQueued, JobStateRunning, JobStatePaused,
 				JobStateCancelled, JobStateTimedOut, JobStateSucceeded,
-				JobStateFailed, JobStateDeadLettered,
+				JobStateFailed, JobStateDeadLettered, JobStatePendingDeps, JobStateDepFailed,
 			}
 			for _, to := range allStates {
 				err := job.TransitionTo(to)
