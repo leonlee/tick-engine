@@ -6,14 +6,22 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/wsconn"
 )
+
+// ForceResolver is called by the control plane to force-resolve a
+// pending_deps job to queued, bypassing gate evaluation.
+type ForceResolver interface {
+	ForceResolve(ctx context.Context, jobID, scheduleID string) error
+}
 
 // CommandHub abstracts the WebSocket hub operations needed by the control
 // plane. This decouples the control package from the concrete ExecutorHub.
@@ -32,9 +40,10 @@ var ErrValidation = errors.New("validation error")
 
 // validActions are the allowed control command actions.
 var validActions = map[string]struct{}{
-	"pause":  {},
-	"resume": {},
-	"drain":  {},
+	"pause":         {},
+	"resume":        {},
+	"drain":         {},
+	"force_resolve": {},
 }
 
 // validTargetTypes are the allowed control command target types.
@@ -42,6 +51,7 @@ var validTargetTypes = map[string]struct{}{
 	"schedule": {},
 	"executor": {},
 	"system":   {},
+	"job":      {},
 }
 
 // CommandStatus tracks the lifecycle of a control command.
@@ -58,11 +68,18 @@ type CommandStatus struct {
 // CommandService validates, tracks, and dispatches control commands to
 // executors via the hub.
 type CommandService struct {
-	hub        CommandHub
-	commands   map[string]*CommandStatus
-	mu         sync.RWMutex
-	defaultTTL time.Duration
-	logger     *slog.Logger
+	hub           CommandHub
+	forceResolver ForceResolver // nil until SetForceResolver is called
+	commands      map[string]*CommandStatus
+	mu            sync.RWMutex
+	defaultTTL    time.Duration
+	logger        *slog.Logger
+}
+
+// SetForceResolver configures the DAG force-resolve handler.
+// Called during wiring in main.go after the resolver is created.
+func (s *CommandService) SetForceResolver(resolver ForceResolver) {
+	s.forceResolver = resolver
 }
 
 // NewCommandService creates a new CommandService. The defaultTTL is used
@@ -82,14 +99,14 @@ func NewCommandService(hub CommandHub, defaultTTL time.Duration, logger *slog.Lo
 // Accept validates and dispatches a control command. It auto-generates a
 // command ID if empty, applies the default TTL when TTLSeconds <= 0, and
 // stores the command status for later polling.
-func (s *CommandService) Accept(_ context.Context, cmd *wsconn.ControlCommand) error {
+func (s *CommandService) Accept(ctx context.Context, cmd *wsconn.ControlCommand) error {
 	// Validate action.
 	if _, ok := validActions[cmd.Action]; !ok {
-		return errors.Join(ErrValidation, errors.New("action must be one of: pause, resume, drain"))
+		return errors.Join(ErrValidation, fmt.Errorf("action must be one of: pause, resume, drain, force_resolve"))
 	}
 	// Validate target type.
 	if _, ok := validTargetTypes[cmd.TargetType]; !ok {
-		return errors.Join(ErrValidation, errors.New("target_type must be one of: schedule, executor, system"))
+		return errors.Join(ErrValidation, fmt.Errorf("target_type must be one of: schedule, executor, system, job"))
 	}
 
 	// Auto-generate command ID if empty.
@@ -122,6 +139,11 @@ func (s *CommandService) Accept(_ context.Context, cmd *wsconn.ControlCommand) e
 	s.commands[cmd.CommandID] = status
 	s.mu.Unlock()
 
+	// Handle force_resolve: direct DB operation, not dispatched via WebSocket.
+	if cmd.Action == "force_resolve" && cmd.TargetType == "job" {
+		return s.handleForceResolve(ctx, cmd, status)
+	}
+
 	// For drain: set server-side isDraining flag immediately, then broadcast.
 	if cmd.Action == "drain" {
 		s.hub.DrainExecutor(cmd.TargetID)
@@ -141,6 +163,51 @@ func (s *CommandService) Accept(_ context.Context, cmd *wsconn.ControlCommand) e
 		"action", cmd.Action,
 		"target_type", cmd.TargetType,
 		"target_id", cmd.TargetID,
+	)
+
+	return nil
+}
+
+// handleForceResolve processes a force_resolve command by calling the
+// ForceResolver directly. The target_id format is "jobID:scheduleID".
+func (s *CommandService) handleForceResolve(ctx context.Context, cmd *wsconn.ControlCommand, status *CommandStatus) error {
+	if s.forceResolver == nil {
+		s.mu.Lock()
+		status.Status = "failed"
+		status.UpdatedAt = time.Now().UTC()
+		s.mu.Unlock()
+		return errors.Join(ErrValidation, fmt.Errorf("force_resolve not available: DAG resolver not configured"))
+	}
+
+	// Parse target_id as "jobID:scheduleID".
+	parts := strings.SplitN(cmd.TargetID, ":", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		s.mu.Lock()
+		status.Status = "failed"
+		status.UpdatedAt = time.Now().UTC()
+		s.mu.Unlock()
+		return errors.Join(ErrValidation, fmt.Errorf("force_resolve target_id must be 'jobID:scheduleID'"))
+	}
+
+	jobID, scheduleID := parts[0], parts[1]
+
+	if err := s.forceResolver.ForceResolve(ctx, jobID, scheduleID); err != nil {
+		s.mu.Lock()
+		status.Status = "failed"
+		status.UpdatedAt = time.Now().UTC()
+		s.mu.Unlock()
+		return fmt.Errorf("force_resolve failed: %w", err)
+	}
+
+	s.mu.Lock()
+	status.Status = "delivered"
+	status.UpdatedAt = time.Now().UTC()
+	s.mu.Unlock()
+
+	s.logger.Info("force_resolve command executed",
+		"command_id", cmd.CommandID,
+		"job_id", jobID,
+		"schedule_id", scheduleID,
 	)
 
 	return nil

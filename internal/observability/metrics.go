@@ -228,6 +228,33 @@ var (
 		Name: "te_grace_period_expirations_total",
 		Help: "Total grace period expirations (executor did not reconnect)",
 	})
+
+	// Phase 9 metrics: DAG runtime resolution.
+
+	// PendingDepsGauge tracks number of jobs in pending_deps state.
+	PendingDepsGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_pending_deps",
+		Help: "Number of jobs in pending_deps state",
+	}, []string{"tenant_id"})
+
+	// DepResolutionLatency tracks time taken to resolve a downstream job's dependencies.
+	DepResolutionLatency = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "te_dep_resolution_latency_seconds",
+		Help:    "Time taken to resolve downstream job dependencies",
+		Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5},
+	})
+
+	// DepTimeoutTotal counts total dependency timeout events.
+	DepTimeoutTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "te_dep_timeout_total",
+		Help: "Total dependency timeout events (pending_deps -> dep_failed by sweep)",
+	})
+
+	// DepResolvedTotal counts total successful dependency resolutions by action.
+	DepResolvedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_dep_resolved_total",
+		Help: "Total successful dependency resolutions",
+	}, []string{"action"}) // action: "resolved", "dep_failed", "force_resolved"
 )
 
 // RegisterMetrics registers all metrics with the custom registry.
@@ -249,5 +276,9 @@ func RegisterMetrics(reg *Registry) {
 		ExecutorReconnections,
 		ControlCommandsIssued,
 		GracePeriodExpirations,
+		PendingDepsGauge,
+		DepResolutionLatency,
+		DepTimeoutTotal,
+		DepResolvedTotal,
 	)
 }

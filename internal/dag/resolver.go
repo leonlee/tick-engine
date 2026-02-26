@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
 
@@ -98,6 +100,33 @@ func NewDependencyResolver(
 	}
 }
 
+// ForceResolve transitions a job from pending_deps to queued regardless of gate state.
+// Used by admin force-resolve control command.
+func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID string) error {
+	tx, err := r.txPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = r.jobUpdater.TransitionJobInTx(ctx, tx, jobID, scheduleID, domain.JobStatePendingDeps, domain.JobStateQueued)
+	if err != nil {
+		return fmt.Errorf("force resolve: %w", err)
+	}
+
+	// Apply priority boost (admin-unblocked jobs were already waiting).
+	if err := r.jobUpdater.BoostPriorityInTx(ctx, tx, jobID, scheduleID, r.priorityBoost); err != nil {
+		r.logger.Warn("failed to boost priority on force-resolve", "job_id", jobID, "error", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("force resolve commit: %w", err)
+	}
+
+	r.logger.Info("force-resolved job", "job_id", jobID, "schedule_id", scheduleID)
+	return nil
+}
+
 // OnJobCompleted implements CompletionHook. It evaluates downstream
 // dependencies for the completed upstream job.
 func (r *DependencyResolver) OnJobCompleted(ctx context.Context, jobID, scheduleID, tenantID string, finalState domain.State) error {
@@ -143,6 +172,8 @@ func (r *DependencyResolver) onJobCompletedAtDepth(ctx context.Context, jobID, s
 // resolveDownstream evaluates gate conditions for a single downstream job
 // and transitions it if the gate is satisfied or failed.
 func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJobID, downstreamScheduleID string, upstreamFinalState domain.State, depth int) error {
+	start := time.Now()
+
 	// Begin a transaction.
 	tx, err := r.txPool.Begin(ctx)
 	if err != nil {
@@ -193,6 +224,11 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit queued transition: %w", err)
 		}
+		// Record metrics.
+		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
+		observability.DepResolvedTotal.WithLabelValues("resolved").Inc()
+		observability.PendingDepsGauge.WithLabelValues(tenantID).Dec()
+
 		r.logger.Info("downstream job unblocked",
 			"downstream_job_id", downstreamJobID,
 			"tenant_id", tenantID,
@@ -211,6 +247,11 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit dep_failed transition: %w", err)
 		}
+		// Record metrics.
+		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
+		observability.DepResolvedTotal.WithLabelValues("dep_failed").Inc()
+		observability.PendingDepsGauge.WithLabelValues(tenantID).Dec()
+
 		r.logger.Warn("downstream job dep_failed",
 			"downstream_job_id", downstreamJobID,
 			"tenant_id", tenantID,
