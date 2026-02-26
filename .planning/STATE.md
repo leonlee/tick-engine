@@ -22,10 +22,10 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 11 of 12 (History API) -- Plan 1/2 Complete
-Plan: 1 of 2
-Status: Executing Phase 11
-Last activity: 2026-02-26 -- Completed 11-01-PLAN.md (History repository and service layers)
+Phase: 11 of 12 (History API) -- Plan 2/2 Complete (Phase Complete)
+Plan: 2 of 2
+Status: Phase 11 Complete
+Last activity: 2026-02-26 -- Completed 11-02-PLAN.md (History API handler and route registration)
 
 Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 18
-- Average duration: 5.2min
-- Total execution time: 1.61 hours
+- Total plans completed: 19
+- Average duration: 5.1min
+- Total execution time: 1.66 hours
 
 **By Phase (v1.1):**
 
@@ -51,7 +51,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
-| 11 - History API | 1/2 | 3min | 3min |
+| 11 - History API | 2/2 | 6min | 3min |
 | 12 - Data Retention | 0/? | -- | -- |
 
 ## Accumulated Context
@@ -116,6 +116,9 @@ v1.1 architectural constraints:
 - [Phase 11]: Cursor-based pagination with (scheduled_time, job_id) composite key for stable descending ordering
 - [Phase 11]: limit+1 fetch pattern for has_more instead of COUNT(*) OVER() to avoid full-scan cost on hash-partitioned tables
 - [Phase 11]: scanHistoryJobRow defined in history.go (matching scanJobRow column order) since scanJobRow is unexported
+- [Phase 11]: CursorEnvelope separate type from Envelope -- avoids modifying existing offset-based endpoints
+- [Phase 11]: Status validation against all 11 domain.JobState constants with explicit error listing
+- [Phase 11]: schedule_id required query param on GetJobDetail for partition routing efficiency
 
 ### Pending Todos
 
@@ -135,5 +138,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 11-01-PLAN.md (History repository and service layers)
-Next step: Execute 11-02-PLAN.md (History API handler and route registration)
+Stopped at: Completed 11-02-PLAN.md (History API handler and route registration)
+Next step: Phase 11 complete. Execute Phase 12 (Data Retention)
