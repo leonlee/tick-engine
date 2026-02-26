@@ -119,11 +119,12 @@ Plans:
   3. `sweep.go` uses `domain.StatePendingDeps` and `domain.StateDepFailed` constants instead of string literals
   4. All Phase 7/8/9 hot-path log lines use `observability.WithCorrelation` instead of bare `slog`
   5. Drain goroutine has a done-channel and completes before `executorHub.Stop()` is called during shutdown
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 09.1-01: TBD
-- [ ] 09.1-02: TBD
+- [ ] 09.1-01-PLAN.md — Wire 9 unwired metrics, fix PendingDepsGauge accounting, replace string literals with domain constants, metric unit tests
+- [ ] 09.1-02-PLAN.md — Retrofit correlation logging on 6 hot-path files, CI grep check for bare slog regressions
+- [ ] 09.1-03-PLAN.md — Drain goroutine done-channel + DrainTimeout config, shutdown ordering integration test
 
 ### Phase 10: Backpressure
 **Goal**: The system throttles job creation and dispatch under load, preventing queue explosion while maintaining tenant isolation
