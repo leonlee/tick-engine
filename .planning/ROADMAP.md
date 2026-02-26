@@ -164,7 +164,7 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
 | 6. Observability Foundation | v1.1 | 2/2 | Complete | 2026-02-25 |
 | 7. Two-Tier Time Wheel | v1.1 | 3/3 | Complete | 2026-02-25 |
 | 8. WebSocket Dispatch and Control Plane | v1.1 | 3/3 | Complete | 2026-02-26 |
-| 9. DAG Runtime Resolution | v1.1 | 3/3 | Complete | 2026-02-26 |
+| 9. DAG Runtime Resolution | v1.1 | Complete    | 2026-02-26 | 2026-02-26 |
 | 10. Backpressure | v1.1 | 0/? | Not started | - |
 | 11. History API | v1.1 | 0/? | Not started | - |
 | 12. Data Retention | v1.1 | 0/? | Not started | - |
