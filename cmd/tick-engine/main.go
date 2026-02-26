@@ -304,7 +304,9 @@ func main() {
 	// Dispatch queue drain goroutine: reads DispatchItems from the queue
 	// and routes hints through ExecutorHub. Falls back to in-process
 	// dispatcher when no WebSocket executor is available.
+	drainDone := make(chan struct{})
 	go func() {
+		defer close(drainDone)
 		for item := range dispatchQueue.Chan() {
 			hint := &wsconn.HintMessage{
 				HintID:        domain.NewID().String(),
@@ -449,6 +451,16 @@ func main() {
 	// Must stop before Dispatcher so all queued items are drained.
 	wheelMgr.Stop(shutdownCtx)
 	logger.Info("wheel manager stopped")
+
+	// Wait for drain goroutine to complete with configurable timeout.
+	select {
+	case <-drainDone:
+		logger.Info("dispatch queue drain completed")
+	case <-time.After(cfg.Wheel.DrainTimeout):
+		logger.Warn("dispatch queue drain timed out, proceeding with shutdown",
+			"timeout", cfg.Wheel.DrainTimeout.String(),
+		)
+	}
 
 	// Stop WebSocket server (stop accepting new connections).
 	if err := wsServer.Shutdown(shutdownCtx); err != nil {

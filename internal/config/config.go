@@ -39,6 +39,7 @@ type WheelConfig struct {
 	DispatchQueueDepth    int           `koanf:"dispatch_queue_depth"`     // Default: 5000
 	RebalanceGracePeriod  time.Duration `koanf:"rebalance_grace_period"`   // Default: 45s
 	PromotionPollInterval time.Duration `koanf:"promotion_poll_interval"`  // Default: 10s
+	DrainTimeout          time.Duration `koanf:"drain_timeout"`            // Default: 30s
 }
 
 // WebSocketConfig holds WebSocket server settings for executor connections.
@@ -302,6 +303,9 @@ func (c *Config) applyDefaults() error {
 	}
 	if c.Wheel.PromotionPollInterval == 0 {
 		c.Wheel.PromotionPollInterval = 10 * time.Second
+	}
+	if c.Wheel.DrainTimeout == 0 {
+		c.Wheel.DrainTimeout = 30 * time.Second
 	}
 
 	// WebSocket defaults
