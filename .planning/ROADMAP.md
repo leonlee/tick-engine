@@ -100,11 +100,12 @@ Plans:
   2. "Any" resolution mode unblocks the downstream job when the first upstream completes successfully
   3. "Threshold" resolution mode unblocks the downstream job when N-of-M upstreams complete
   4. A job stuck in `pending_deps` beyond a configurable timeout transitions to `dep_failed` rather than blocking indefinitely
-**Plans**: TBD
+**Plans**: 3 plans
 
 Plans:
-- [ ] 09-01: TBD
-- [ ] 09-02: TBD
+- [ ] 09-01-PLAN.md — Domain FSM (pending_deps/dep_failed), DB migration (job_dependencies table), JobDependencyRepository, DAGConfig (TDD)
+- [ ] 09-02-PLAN.md — DependencyResolver with all/any/threshold gate evaluation, failure cascading, CompletionHook wiring (TDD)
+- [ ] 09-03-PLAN.md — DepTimeoutSweep, force-resolve control extension, DAG metrics, main.go integration
 
 ### Phase 10: Backpressure
 **Goal**: The system throttles job creation and dispatch under load, preventing queue explosion while maintaining tenant isolation
