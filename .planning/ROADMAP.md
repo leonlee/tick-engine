@@ -147,10 +147,11 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. API returns job history filtered by tenant, schedule, status, and time range with cursor-based pagination
   2. API returns run history for a specific job showing the full chain of attempts with outcomes
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 11-01: TBD
+- [ ] 11-01-PLAN.md — HistoryRepository with cursor-based pagination, dynamic filters, HistoryService with composite job detail, and unit tests (TDD)
+- [ ] 11-02-PLAN.md — HistoryHandler HTTP layer, cursor pagination response helper, route registration, and main.go wiring
 
 ### Phase 12: Data Retention
 **Goal**: The system automatically purges old data to prevent unbounded storage growth while preserving recent history and audit trails
