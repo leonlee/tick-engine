@@ -681,3 +681,103 @@ func TestGracePeriodExpirationsMetric(t *testing.T) {
 	}
 	_ = hub
 }
+
+// TestHandleHintAck_UpdatesCapacity tests that handleHintAck updates conn
+// capacity from ack fields. Uses direct method calls to avoid cross-goroutine
+// races (the hub's single-goroutine design means these methods are normally
+// called from the same goroutine context).
+func TestHandleHintAck_UpdatesCapacity(t *testing.T) {
+	hub := NewExecutorHub(testHubConfig(), nil, nil, slog.Default())
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-cap-unit",
+		maxConc:    10,
+		inflight:   3,
+	}
+
+	// Simulate ack with capacity.
+	ack := &HintAckMessage{
+		HintID:   "hint-cap-1",
+		Status:   "accepted",
+		InFlight: 5,
+		MaxSlots: 50,
+	}
+
+	// Initialize hintTenants map entry to avoid nil map panic.
+	hub.hintTenants["hint-cap-1"] = "tenant-cap-1"
+
+	hub.handleHintAck(conn, ack)
+
+	if conn.maxConc != 50 {
+		t.Errorf("maxConc = %d, want 50", conn.maxConc)
+	}
+	if conn.inflight != 5 {
+		t.Errorf("inflight = %d, want 5", conn.inflight)
+	}
+	if conn.lastCapacityAt.IsZero() {
+		t.Error("expected lastCapacityAt to be set")
+	}
+}
+
+// TestRouteHint_SkipsStaleCapacity tests that routeHint skips executors with
+// stale capacity reports. Uses direct method calls for race-free testing.
+func TestRouteHint_SkipsStaleCapacity(t *testing.T) {
+	cfg := testHubConfig()
+	cfg.PingInterval = 50 * time.Millisecond // stale threshold = 100ms
+	hub := NewExecutorHub(cfg, nil, nil, slog.Default())
+
+	// Add an executor with stale capacity directly.
+	conn := &ExecutorConn{
+		hub:            hub,
+		executorID:     "exec-stale-unit",
+		maxConc:        5,
+		inflight:       1,
+		lastCapacityAt: time.Now().Add(-200 * time.Millisecond), // Well past 2*50ms threshold
+	}
+	hub.executors["exec-stale-unit"] = conn
+
+	hint := &HintMessage{
+		HintID:        "hint-stale-1",
+		JobID:         "job-stale-1",
+		ScheduleID:    "sched-stale-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+		TenantID:      "tenant-stale-1",
+	}
+	_, err := hub.routeHint(hint)
+	if err != ErrNoExecutorAvailable {
+		t.Errorf("expected ErrNoExecutorAvailable for stale executor, got %v", err)
+	}
+}
+
+// TestRouteHint_DoesNotSkipZeroCapacityTime tests that executors with zero
+// lastCapacityAt (never reported) are NOT treated as stale.
+func TestRouteHint_DoesNotSkipZeroCapacityTime(t *testing.T) {
+	cfg := testHubConfig()
+	cfg.PingInterval = 50 * time.Millisecond
+	hub := NewExecutorHub(cfg, nil, nil, slog.Default())
+
+	// Add an executor with zero lastCapacityAt (never reported capacity).
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-zero-unit",
+		maxConc:    5,
+		inflight:   0,
+		sendCh:     make(chan []byte, 16),
+	}
+	hub.executors["exec-zero-unit"] = conn
+
+	hint := &HintMessage{
+		HintID:        "hint-zerocap-1",
+		JobID:         "job-zerocap-1",
+		ScheduleID:    "sched-zerocap-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+		TenantID:      "tenant-zerocap-1",
+	}
+	got, err := hub.routeHint(hint)
+	if err != nil {
+		t.Fatalf("expected dispatch to succeed for executor with zero lastCapacityAt, got %v", err)
+	}
+	if got.executorID != "exec-zero-unit" {
+		t.Errorf("expected exec-zero-unit, got %q", got.executorID)
+	}
+}

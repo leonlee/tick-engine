@@ -55,9 +55,13 @@ type HintMessage struct {
 
 // HintAckMessage is the executor's acknowledgment of a received hint.
 // Status is "accepted" or "rejected".
+// InFlight and MaxSlots are optional capacity fields reported by the executor
+// (omitted when zero for backward compatibility).
 type HintAckMessage struct {
-	HintID string `json:"hint_id"`
-	Status string `json:"status"`
+	HintID   string `json:"hint_id"`
+	Status   string `json:"status"`
+	InFlight int    `json:"in_flight,omitempty"` // Current active job count on executor
+	MaxSlots int    `json:"max_slots,omitempty"` // Max concurrent capacity
 }
 
 // ResultMessage reports job execution outcome from executor to scheduler.

@@ -132,6 +132,61 @@ func TestHintAckMessageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHintAckMessageWithCapacityRoundTrip(t *testing.T) {
+	orig := HintAckMessage{
+		HintID:   "hint-99",
+		Status:   "accepted",
+		InFlight: 5,
+		MaxSlots: 50,
+	}
+	data, err := EncodeMessage(MsgTypeHintAck, orig)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	msg, err := DecodeMessage(data)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var got HintAckMessage
+	if err := json.Unmarshal(msg.Payload, &got); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if got.HintID != orig.HintID {
+		t.Errorf("HintID = %q, want %q", got.HintID, orig.HintID)
+	}
+	if got.Status != orig.Status {
+		t.Errorf("Status = %q, want %q", got.Status, orig.Status)
+	}
+	if got.InFlight != orig.InFlight {
+		t.Errorf("InFlight = %d, want %d", got.InFlight, orig.InFlight)
+	}
+	if got.MaxSlots != orig.MaxSlots {
+		t.Errorf("MaxSlots = %d, want %d", got.MaxSlots, orig.MaxSlots)
+	}
+}
+
+func TestHintAckMessageBackwardCompat(t *testing.T) {
+	// HintAck without capacity fields (old executor) decodes correctly.
+	raw := `{"type":"hint_ack","payload":{"hint_id":"hint-old","status":"accepted"}}`
+	msg, err := DecodeMessage([]byte(raw))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var got HintAckMessage
+	if err := json.Unmarshal(msg.Payload, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.HintID != "hint-old" {
+		t.Errorf("HintID = %q, want %q", got.HintID, "hint-old")
+	}
+	if got.InFlight != 0 {
+		t.Errorf("InFlight = %d, want 0 (zero value for backward compat)", got.InFlight)
+	}
+	if got.MaxSlots != 0 {
+		t.Errorf("MaxSlots = %d, want 0 (zero value for backward compat)", got.MaxSlots)
+	}
+}
+
 func TestResultMessageRoundTrip(t *testing.T) {
 	errMsg := "timeout exceeded"
 	code := "ETIMEOUT"

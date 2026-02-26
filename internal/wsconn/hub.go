@@ -371,6 +371,20 @@ func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 			conn.inflight = 0
 		}
 	}
+
+	// Update capacity tracking from executor-reported values.
+	if ack.MaxSlots > 0 {
+		conn.maxConc = ack.MaxSlots
+		conn.inflight = ack.InFlight
+		conn.lastCapacityAt = time.Now()
+
+		available := ack.MaxSlots - ack.InFlight
+		if available < 0 {
+			available = 0
+		}
+		observability.ExecutorAvailableSlots.WithLabelValues(conn.executorID).Set(float64(available))
+		observability.ExecutorMaxSlots.WithLabelValues(conn.executorID).Set(float64(ack.MaxSlots))
+	}
 }
 
 // handleResult processes a job result from an executor.
@@ -455,16 +469,25 @@ func (h *ExecutorHub) DispatchHint(hint *HintMessage) error {
 }
 
 // routeHint selects the least-loaded executor that matches the hint's
-// requirements. It skips draining executors and those at capacity.
+// requirements. It skips draining executors, those at capacity, and those
+// with stale capacity reports (>2x PingInterval since last report).
 func (h *ExecutorHub) routeHint(hint *HintMessage) (*ExecutorConn, error) {
 	var best *ExecutorConn
 	bestLoad := int(^uint(0) >> 1) // max int
+
+	staleThreshold := 2 * h.config.PingInterval
 
 	for _, conn := range h.executors {
 		if conn.isDraining {
 			continue
 		}
 		if conn.inflight >= conn.maxConc {
+			continue
+		}
+		// Skip executors with stale capacity reports (conservative: treat as full).
+		// Zero lastCapacityAt means executor has never reported capacity -- do NOT
+		// treat as stale; it uses the initial maxConc from registration.
+		if !conn.lastCapacityAt.IsZero() && time.Since(conn.lastCapacityAt) > staleThreshold {
 			continue
 		}
 		if conn.inflight < bestLoad {

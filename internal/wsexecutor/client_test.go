@@ -700,3 +700,89 @@ func TestClientContextCancellation(t *testing.T) {
 		t.Fatal("Run() did not return promptly after context cancellation")
 	}
 }
+
+func TestSendHintAck_IncludesCapacity(t *testing.T) {
+	hintAckCh := make(chan wsconn.HintAckMessage, 1)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := testUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+
+		// Register handshake.
+		readWSMessage(t, ws, 5*time.Second)
+		sendWSMessage(t, ws, wsconn.MsgTypeRegisterAck, wsconn.RegisterAckMessage{SessionID: "s1"})
+
+		// Send a hint.
+		sendWSMessage(t, ws, wsconn.MsgTypeHint, wsconn.HintMessage{
+			HintID:        "hint-cap-001",
+			JobID:         "job-cap-001",
+			ScheduleID:    "sched-cap-001",
+			ScheduledTime: time.Now().Format(time.RFC3339),
+		})
+
+		// Read HintAck.
+		msg := readWSMessage(t, ws, 5*time.Second)
+		if msg.Type == wsconn.MsgTypeHintAck {
+			var ack wsconn.HintAckMessage
+			json.Unmarshal(msg.Payload, &ack)
+			hintAckCh <- ack
+		}
+
+		// Keep alive for result messages.
+		ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			_, _, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	handler := &mockHintHandler{
+		result: HintResult{Status: "succeeded"},
+		delay:  50 * time.Millisecond, // Short delay to keep sem occupied during ack
+	}
+
+	cfg := ClientConfig{
+		ServerURL:      wsURL,
+		ExecutorID:     "test-executor-cap",
+		Tags:           []string{},
+		MaxConcurrent:  10,
+		AuthToken:      "test-token",
+		InitialBackoff: 10 * time.Millisecond,
+		MaxBackoff:     100 * time.Millisecond,
+		PingInterval:   5 * time.Second,
+		PongTimeout:    10 * time.Second,
+	}
+	client := NewExecutorClient(cfg, handler, nil, slog.Default())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go client.Run(ctx)
+
+	// Verify HintAck has capacity fields.
+	select {
+	case ack := <-hintAckCh:
+		if ack.HintID != "hint-cap-001" {
+			t.Errorf("HintAck HintID = %q, want %q", ack.HintID, "hint-cap-001")
+		}
+		if ack.Status != "accepted" {
+			t.Errorf("HintAck Status = %q, want %q", ack.Status, "accepted")
+		}
+		if ack.MaxSlots != 10 {
+			t.Errorf("HintAck MaxSlots = %d, want %d", ack.MaxSlots, 10)
+		}
+		// InFlight should be >= 1 (the hint being processed holds a sem slot).
+		if ack.InFlight < 1 {
+			t.Errorf("HintAck InFlight = %d, want >= 1", ack.InFlight)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for hint ack with capacity")
+	}
+}

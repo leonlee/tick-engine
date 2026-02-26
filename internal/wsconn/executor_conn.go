@@ -10,15 +10,16 @@ import (
 // two goroutines: writePump serializes all outbound messages and pings,
 // readPump dispatches inbound messages to the hub.
 type ExecutorConn struct {
-	hub        *ExecutorHub
-	ws         *websocket.Conn
-	executorID string
-	tags       []string
-	maxConc    int
-	inflight   int
-	isDraining bool
-	sendCh     chan []byte
-	closeCh    chan struct{}
+	hub            *ExecutorHub
+	ws             *websocket.Conn
+	executorID     string
+	tags           []string
+	maxConc        int
+	inflight       int
+	isDraining     bool
+	lastCapacityAt time.Time // Last time capacity was reported via hint ack
+	sendCh         chan []byte
+	closeCh        chan struct{}
 }
 
 // writeDeadline is the time allowed to write a message to the peer.

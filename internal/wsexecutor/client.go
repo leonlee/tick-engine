@@ -348,11 +348,16 @@ func (c *ExecutorClient) handleHint(ctx context.Context, payload json.RawMessage
 	}
 }
 
-// sendHintAck sends a HintAck message with the given status.
+// sendHintAck sends a HintAck message with the given status. It includes
+// the executor's current in-flight count and max slots for capacity reporting.
 func (c *ExecutorClient) sendHintAck(hintID, status string, sendCh chan<- []byte) {
+	// Compute current in-flight count from semaphore occupancy.
+	inFlight := len(c.sem)
 	ack := wsconn.HintAckMessage{
-		HintID: hintID,
-		Status: status,
+		HintID:   hintID,
+		Status:   status,
+		InFlight: inFlight,
+		MaxSlots: c.config.MaxConcurrent,
 	}
 	data, err := wsconn.EncodeMessage(wsconn.MsgTypeHintAck, ack)
 	if err != nil {
