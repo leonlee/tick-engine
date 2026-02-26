@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/wsconn"
 )
 
@@ -158,6 +159,8 @@ func (s *CommandService) Accept(ctx context.Context, cmd *wsconn.ControlCommand)
 	status.UpdatedAt = time.Now().UTC()
 	s.mu.Unlock()
 
+	observability.ControlCommandsIssued.WithLabelValues(cmd.Action).Inc()
+
 	s.logger.Info("control command dispatched",
 		"command_id", cmd.CommandID,
 		"action", cmd.Action,
@@ -203,6 +206,8 @@ func (s *CommandService) handleForceResolve(ctx context.Context, cmd *wsconn.Con
 	status.Status = "delivered"
 	status.UpdatedAt = time.Now().UTC()
 	s.mu.Unlock()
+
+	observability.ControlCommandsIssued.WithLabelValues(cmd.Action).Inc()
 
 	s.logger.Info("force_resolve command executed",
 		"command_id", cmd.CommandID,

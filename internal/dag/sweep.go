@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
@@ -118,7 +119,7 @@ func (s *DepTimeoutSweep) timeoutJob(ctx context.Context, pdj repository.Pending
 
 	// SELECT ... FOR UPDATE to prevent race with resolver.
 	// Re-check state is still pending_deps after acquiring the lock.
-	_, err = s.jobUpdater.TransitionJobInTx(ctx, tx, pdj.JobID, pdj.ScheduleID, "pending_deps", "dep_failed")
+	_, err = s.jobUpdater.TransitionJobInTx(ctx, tx, pdj.JobID, pdj.ScheduleID, domain.JobStatePendingDeps, domain.JobStateDepFailed)
 	if err != nil {
 		// State changed between query and lock (race with resolver) -- skip.
 		return fmt.Errorf("transition to dep_failed: %w", err)
@@ -137,15 +138,12 @@ func (s *DepTimeoutSweep) timeoutJob(ctx context.Context, pdj repository.Pending
 		return fmt.Errorf("commit: %w", err)
 	}
 
-	// Increment timeout metric.
+	// Increment timeout metric. PendingDepsGauge Dec is handled centrally by TransitionJobInTx.
 	observability.DepTimeoutTotal.Inc()
-
-	// Decrement pending_deps gauge.
-	observability.PendingDepsGauge.WithLabelValues(pdj.TenantID).Dec()
 
 	// Cascade dep_failed to downstream dependents.
 	if s.completionHook != nil {
-		if err := s.completionHook.OnJobCompleted(ctx, pdj.JobID, pdj.ScheduleID, pdj.TenantID, "dep_failed"); err != nil {
+		if err := s.completionHook.OnJobCompleted(ctx, pdj.JobID, pdj.ScheduleID, pdj.TenantID, domain.JobStateDepFailed); err != nil {
 			s.logger.Error("cascade dep_failed failed after timeout",
 				"job_id", pdj.JobID,
 				"error", err,

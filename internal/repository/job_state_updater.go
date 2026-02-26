@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tickengine/tick-engine/internal/domain"
+	"github.com/tickengine/tick-engine/internal/observability"
 )
 
 // JobStateUpdater provides transactional job state mutation operations
@@ -56,6 +57,14 @@ func (u *JobStateUpdater) TransitionJobInTx(ctx context.Context, tx pgx.Tx, jobI
 	}
 	if tag.RowsAffected() == 0 {
 		return "", fmt.Errorf("transition job %s: no rows affected", jobID)
+	}
+
+	// Centralized PendingDepsGauge accounting at the state transition boundary.
+	if newState == domain.JobStatePendingDeps {
+		observability.PendingDepsGauge.WithLabelValues(tenantID).Inc()
+	}
+	if expectedState == domain.JobStatePendingDeps {
+		observability.PendingDepsGauge.WithLabelValues(tenantID).Dec()
 	}
 
 	return tenantID, nil

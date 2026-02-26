@@ -55,12 +55,13 @@ type ExecutorHub struct {
 	auth     TokenValidator
 	upgrader websocket.Upgrader
 
-	executors map[string]*ExecutorConn           // executorID -> conn
-	register  chan *ExecutorConn
-	unregister chan *ExecutorConn
-	inflight  map[string]map[string]time.Time    // executorID -> {hintID -> sentAt}
-	grace     map[string]*graceState             // executorID -> grace period tracker
-	graceExp  chan string                         // executor IDs whose grace period expired
+	executors    map[string]*ExecutorConn           // executorID -> conn
+	register     chan *ExecutorConn
+	unregister   chan *ExecutorConn
+	inflight     map[string]map[string]time.Time    // executorID -> {hintID -> sentAt}
+	hintTenants  map[string]string                   // hintID -> tenantID (for ack metric labeling)
+	grace        map[string]*graceState             // executorID -> grace period tracker
+	graceExp     chan string                         // executor IDs whose grace period expired
 
 	resultHandler ResultHandler
 	logger        *slog.Logger
@@ -88,6 +89,7 @@ func NewExecutorHub(cfg HubConfig, auth TokenValidator, resultHandler ResultHand
 		register:      make(chan *ExecutorConn, 16),
 		unregister:    make(chan *ExecutorConn, 16),
 		inflight:      make(map[string]map[string]time.Time),
+		hintTenants:   make(map[string]string),
 		grace:         make(map[string]*graceState),
 		graceExp:      make(chan string, 16),
 		resultHandler: resultHandler,
@@ -184,6 +186,7 @@ func (h *ExecutorHub) handleRegister(conn *ExecutorConn) {
 	var restoredHints []string
 	if gs, ok := h.grace[executorID]; ok {
 		gs.timer.Stop()
+		observability.ExecutorReconnections.Inc()
 		// Restore in-flight hints.
 		if h.inflight[executorID] == nil {
 			h.inflight[executorID] = make(map[string]time.Time)
@@ -280,6 +283,7 @@ func (h *ExecutorHub) handleGraceExpiry(executorID string) {
 	}
 	delete(h.grace, executorID)
 	delete(h.inflight, executorID)
+	observability.GracePeriodExpirations.Inc()
 
 	h.logger.Warn("grace period expired, in-flight hints abandoned",
 		"executor_id", executorID,
@@ -348,6 +352,11 @@ func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 		"hint_id", ack.HintID,
 		"status", ack.Status,
 	)
+
+	// Record ack metric with tenant_id from hint dispatch.
+	tenantID := h.hintTenants[ack.HintID]
+	observability.HintsAcked.WithLabelValues(tenantID, ack.Status).Inc()
+
 	// Remove from pending ack tracking is handled via the ack timeout cancel
 	// (the hint remains in inflight map until result is received).
 	if ack.Status == "rejected" {
@@ -356,6 +365,7 @@ func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 		if hints, ok := h.inflight[conn.executorID]; ok {
 			delete(hints, ack.HintID)
 		}
+		delete(h.hintTenants, ack.HintID)
 		conn.inflight--
 		if conn.inflight < 0 {
 			conn.inflight = 0
@@ -369,6 +379,7 @@ func (h *ExecutorHub) handleResult(conn *ExecutorConn, result *ResultMessage) {
 	if hints, ok := h.inflight[conn.executorID]; ok {
 		delete(hints, result.JobID)
 	}
+	delete(h.hintTenants, result.JobID)
 	conn.inflight--
 	if conn.inflight < 0 {
 		conn.inflight = 0
@@ -418,11 +429,14 @@ func (h *ExecutorHub) DispatchHint(hint *HintMessage) error {
 		return ErrExecutorOverloaded
 	}
 
+	observability.HintsDispatched.WithLabelValues(hint.TenantID).Inc()
+
 	// Track in-flight hint.
 	if h.inflight[conn.executorID] == nil {
 		h.inflight[conn.executorID] = make(map[string]time.Time)
 	}
 	h.inflight[conn.executorID][hint.HintID] = time.Now()
+	h.hintTenants[hint.HintID] = hint.TenantID
 	conn.inflight++
 
 	// Start ack timeout timer.

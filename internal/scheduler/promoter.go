@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
 
@@ -116,6 +118,12 @@ func (p *Promoter) Promote(ctx context.Context) ([]*repository.PromotionEntry, e
 	}
 
 	if len(entries) > 0 {
+		partitionLabel := fmt.Sprintf("%d", p.partitionID)
+		for _, entry := range entries {
+			latency := time.Since(entry.ScheduledTime).Seconds()
+			observability.PromotionLatency.WithLabelValues(partitionLabel).Observe(latency)
+		}
+
 		p.logger.Debug("promoted jobs into window",
 			"partition_id", p.partitionID,
 			"count", len(entries),

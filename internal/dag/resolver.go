@@ -103,6 +103,8 @@ func NewDependencyResolver(
 // ForceResolve transitions a job from pending_deps to queued regardless of gate state.
 // Used by admin force-resolve control command.
 func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID string) error {
+	start := time.Now()
+
 	tx, err := r.txPool.Begin(ctx)
 	if err != nil {
 		return err
@@ -122,6 +124,9 @@ func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("force resolve commit: %w", err)
 	}
+
+	observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
+	observability.DepResolvedTotal.WithLabelValues("force_resolved").Inc()
 
 	r.logger.Info("force-resolved job", "job_id", jobID, "schedule_id", scheduleID)
 	return nil
@@ -224,10 +229,9 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit queued transition: %w", err)
 		}
-		// Record metrics.
+		// Record metrics. PendingDepsGauge Dec is handled centrally by TransitionJobInTx.
 		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
 		observability.DepResolvedTotal.WithLabelValues("resolved").Inc()
-		observability.PendingDepsGauge.WithLabelValues(tenantID).Dec()
 
 		r.logger.Info("downstream job unblocked",
 			"downstream_job_id", downstreamJobID,
@@ -247,10 +251,9 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit dep_failed transition: %w", err)
 		}
-		// Record metrics.
+		// Record metrics. PendingDepsGauge Dec is handled centrally by TransitionJobInTx.
 		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
 		observability.DepResolvedTotal.WithLabelValues("dep_failed").Inc()
-		observability.PendingDepsGauge.WithLabelValues(tenantID).Dec()
 
 		r.logger.Warn("downstream job dep_failed",
 			"downstream_job_id", downstreamJobID,

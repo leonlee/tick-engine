@@ -50,6 +50,7 @@ type HintMessage struct {
 	JobID         string `json:"job_id"`
 	ScheduleID    string `json:"schedule_id"`
 	ScheduledTime string `json:"scheduled_time"` // RFC3339
+	TenantID      string `json:"tenant_id"`
 }
 
 // HintAckMessage is the executor's acknowledgment of a received hint.
