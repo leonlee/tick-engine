@@ -67,3 +67,8 @@ addr = ":8080"
 
 [control]
 # default_ttl_seconds = 300     # 5 minutes default TTL for control commands
+
+[dag]
+# dep_timeout_default = "30m"
+# sweep_interval = "10s"
+# max_cascade_depth = 100

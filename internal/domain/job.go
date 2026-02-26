@@ -17,16 +17,20 @@ const (
 	JobStateSucceeded    State = "succeeded"
 	JobStateFailed       State = "failed"
 	JobStateDeadLettered State = "dead_lettered"
-	JobStateSkipped      State = "skipped" // Dispatch-time skip: schedule was paused/cancelled after promotion
+	JobStateSkipped      State = "skipped"      // Dispatch-time skip: schedule was paused/cancelled after promotion
+	JobStatePendingDeps  State = "pending_deps"  // Waiting for upstream DAG dependencies to resolve
+	JobStateDepFailed    State = "dep_failed"    // Upstream dependency gate failed or timed out
 )
 
 // JobTransitions defines valid state transitions for jobs.
-// Terminal: succeeded, cancelled, timed_out, dead_lettered, skipped.
+// Terminal: succeeded, cancelled, timed_out, dead_lettered, skipped, dep_failed.
 var JobTransitions = map[State][]State{
-	JobStateQueued:  {JobStateRunning, JobStateCancelled, JobStatePaused, JobStateSkipped},
-	JobStateRunning: {JobStateSucceeded, JobStateFailed, JobStateTimedOut, JobStateCancelled},
-	JobStatePaused:  {JobStateQueued, JobStateCancelled},
-	JobStateFailed:  {JobStateQueued, JobStateDeadLettered}, // queued = retry
+	JobStateQueued:      {JobStateRunning, JobStateCancelled, JobStatePaused, JobStateSkipped},
+	JobStateRunning:     {JobStateSucceeded, JobStateFailed, JobStateTimedOut, JobStateCancelled},
+	JobStatePaused:      {JobStateQueued, JobStateCancelled},
+	JobStateFailed:      {JobStateQueued, JobStateDeadLettered}, // queued = retry
+	JobStatePendingDeps: {JobStateQueued, JobStateDepFailed, JobStateCancelled},
+	// dep_failed is terminal -- no outgoing transitions
 }
 
 // Job represents a unit of work created from an occurrence.

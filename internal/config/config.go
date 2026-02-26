@@ -29,6 +29,7 @@ type Config struct {
 	Wheel      WheelConfig      `koanf:"wheel"`
 	WebSocket  WebSocketConfig  `koanf:"websocket"`
 	Control    ControlConfig    `koanf:"control"`
+	DAG        DAGConfig        `koanf:"dag"`
 }
 
 // WheelConfig holds per-partition time wheel settings.
@@ -57,6 +58,13 @@ type WebSocketConfig struct {
 // ControlConfig holds control plane settings.
 type ControlConfig struct {
 	DefaultTTLSeconds int64 `koanf:"default_ttl_seconds"` // Default: 300 (5 minutes)
+}
+
+// DAGConfig holds DAG dependency resolution settings.
+type DAGConfig struct {
+	DepTimeoutDefault time.Duration `koanf:"dep_timeout_default"` // Default: 30m
+	SweepInterval     time.Duration `koanf:"sweep_interval"`      // Default: 10s
+	MaxCascadeDepth   int           `koanf:"max_cascade_depth"`   // Default: 100
 }
 
 // OpsConfig holds observability/ops server settings.
@@ -179,7 +187,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"dag", "websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -328,6 +336,17 @@ func (c *Config) applyDefaults() error {
 	// Control defaults
 	if c.Control.DefaultTTLSeconds == 0 {
 		c.Control.DefaultTTLSeconds = 300
+	}
+
+	// DAG defaults
+	if c.DAG.DepTimeoutDefault == 0 {
+		c.DAG.DepTimeoutDefault = 30 * time.Minute
+	}
+	if c.DAG.SweepInterval == 0 {
+		c.DAG.SweepInterval = 10 * time.Second
+	}
+	if c.DAG.MaxCascadeDepth == 0 {
+		c.DAG.MaxCascadeDepth = 100
 	}
 
 	// Cluster defaults
