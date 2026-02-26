@@ -313,6 +313,7 @@ func main() {
 				JobID:         item.Job.ID.String(),
 				ScheduleID:    item.Job.ScheduleID.String(),
 				ScheduledTime: item.Job.ScheduledTime.Format(time.RFC3339),
+				TenantID:      item.Job.TenantID.String(),
 			}
 			if err := executorHub.DispatchHint(hint); err != nil {
 				// No executor available: fall back to in-process dispatcher.
