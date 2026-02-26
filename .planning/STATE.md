@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Runtime Engine
-status: unknown
-last_updated: "2026-02-26T03:28:57.169Z"
+status: in-progress
+last_updated: "2026-02-26T10:20:22Z"
 progress:
   total_phases: 8
   completed_phases: 5
-  total_plans: 15
-  completed_plans: 15
+  total_plans: 17
+  completed_plans: 16
 ---
 
 # Project State
@@ -18,16 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 9.1 - Integration & Metrics Polish
+**Current focus:** Phase 10 - Backpressure
 
 ## Current Position
 
-Phase: 9.1 of 12 (Integration & Metrics Polish) -- Plan 3/3 Complete (all done)
-Plan: 3 of 3
-Status: Phase 9.1 complete
-Last activity: 2026-02-26 -- Completed 09.1-02-PLAN.md (Correlation logging retrofit + CI check)
+Phase: 10 of 12 (Backpressure) -- Plan 1/2 Complete
+Plan: 1 of 2
+Status: Executing Phase 10
+Last activity: 2026-02-26 -- Completed 10-01-PLAN.md (Backpressure foundation: config, tracker, monitor)
 
-Progress: v1.0 [##########] 100% | v1.1 [#########.] ~70%
+Progress: v1.0 [##########] 100% | v1.1 [#########.] ~75%
 
 ## Performance Metrics
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~70%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 15
+- Total plans completed: 16
 - Average duration: 5.1min
-- Total execution time: 1.28 hours
+- Total execution time: 1.36 hours
 
 **By Phase (v1.1):**
 
@@ -50,7 +50,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~70%
 | 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
-| 10 - Backpressure | 0/? | -- | -- |
+| 10 - Backpressure | 1/2 | 5min | 5min |
 | 11 - History API | 0/? | -- | -- |
 | 12 - Data Retention | 0/? | -- | -- |
 
@@ -104,6 +104,11 @@ v1.1 architectural constraints:
 - [Phase 09.1]: Drain goroutine done-channel pattern: defer close(drainDone), caller select-waits with timeout
 - [Phase 09.1]: Hub retains struct logger with manual executor_id fields (hybrid pattern, no ctx threading through event loop)
 - [Phase 09.1]: CI grep check on maintained file list for bare slog regression prevention (scripts/check-bare-slog.sh)
+- [Phase 10]: Hysteresis state machine with dual thresholds (high/low water) and minimum hold time prevents flapping
+- [Phase 10]: QueueDepthTracker uses sync.Map + atomic.Int64 for lock-free per-tenant counters with floor-at-zero
+- [Phase 10]: Global ceiling (10,000 total queued jobs) suppresses ALL tenants as system-level protection
+- [Phase 10]: Zero-value backpressure overrides in TenantQuotaConfig mean 'use system default'
+- [Phase 10]: executor_id added to AllowedLabels for executor slot metrics (bounded <100, low cardinality)
 
 ### Pending Todos
 
@@ -123,5 +128,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 09.1-02-PLAN.md (Correlation logging retrofit + CI check) -- Phase 9.1 fully complete
-Next step: Phase 10 (Backpressure) planning and execution
+Stopped at: Completed 10-01-PLAN.md (Backpressure foundation: config, tracker, monitor)
+Next step: Execute 10-02-PLAN.md (Materializer integration)
