@@ -9,10 +9,10 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 9.1 of 12 (Integration & Metrics Polish) -- Plan 3/3 Complete
-Plan: 3 of 3
-Status: Phase 9.1 Complete
-Last activity: 2026-02-26 -- Completed 09.1-03-PLAN.md (Drain goroutine shutdown race fix)
+Phase: 9.1 of 12 (Integration & Metrics Polish) -- Plan 2/3 Complete (01, 03 done; 02 remaining)
+Plan: 2 of 3
+Status: In progress
+Last activity: 2026-02-26 -- Completed 09.1-01-PLAN.md (Metrics wiring + PendingDepsGauge + type safety)
 
 Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 13
-- Average duration: 4.4min
-- Total execution time: 0.91 hours
+- Total plans completed: 14
+- Average duration: 4.9min
+- Total execution time: 1.13 hours
 
 **By Phase (v1.1):**
 
@@ -36,7 +36,7 @@ Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
 | 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
-| 9.1 - Integration & Metrics Polish | 1/3 | 4min | 4min |
+| 9.1 - Integration & Metrics Polish | 2/3 | 13min | 6.5min |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
 | 12 - Data Retention | 0/? | -- | -- |
@@ -84,6 +84,9 @@ v1.1 architectural constraints:
 - [Phase 09]: JobStateUpdater extracted to repository package (not main.go adapter) for clean separation
 - [Phase 09]: force_resolve uses colon-separated jobID:scheduleID in target_id, bypasses WebSocket dispatch
 - [Phase 09]: DAG sweep shutdown after dispatcher stop for final cascade processing
+- [Phase 09.1]: PendingDepsGauge centralized in TransitionJobInTx with if-newState/if-expectedState guards
+- [Phase 09.1]: hintTenants map in hub for tenant_id propagation to HintsAcked metric
+- [Phase 09.1]: ControlCommandsIssued recorded at both Accept return paths (normal + force_resolve)
 - [Phase 09.1]: DrainTimeout defaults to 30s, configurable via wheel.drain_timeout
 - [Phase 09.1]: Drain goroutine done-channel pattern: defer close(drainDone), caller select-waits with timeout
 
@@ -105,5 +108,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 09.1-03-PLAN.md (Drain goroutine shutdown race fix) -- Phase 9.1 Plan 3/3 Complete
-Next step: Continue Phase 9.1 Plans 01-02, or proceed to Phase 10 (Backpressure)
+Stopped at: Completed 09.1-01-PLAN.md (Metrics wiring + PendingDepsGauge + type safety) and 09.1-03-PLAN.md (drain goroutine shutdown race)
+Next step: Execute 09.1-02-PLAN.md (correlation logging retrofit), then Phase 10 (Backpressure)
