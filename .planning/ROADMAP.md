@@ -34,8 +34,8 @@ See: milestones/v1.0-ROADMAP.md for full details
 
 - [x] **Phase 6: Observability Foundation** - Prometheus metrics registry, structured logging correlation, and /metrics endpoint as cross-cutting foundation for all subsequent phases
 - [x] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
-- [ ] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
-- [ ] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
+- [x] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
+- [x] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
 - [ ] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation
 - [ ] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range
 - [ ] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods
@@ -87,9 +87,9 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 08-01-PLAN.md — WebSocket message protocol, auth, config, ExecutorHub, and ExecutorConn (TDD)
-- [ ] 08-02-PLAN.md — ExecutorClient with reconnect, hint handling, and result reporting (TDD)
-- [ ] 08-03-PLAN.md — Control plane (pause/resume/drain), Phase 8 metrics, and main.go integration
+- [x] 08-01-PLAN.md — WebSocket message protocol, auth, config, ExecutorHub, and ExecutorConn (TDD)
+- [x] 08-02-PLAN.md — ExecutorClient with reconnect, hint handling, and result reporting (TDD)
+- [x] 08-03-PLAN.md — Control plane (pause/resume/drain), Phase 8 metrics, and main.go integration
 
 ### Phase 9: DAG Runtime Resolution
 **Goal**: Jobs with upstream dependencies are held until their dependencies resolve, enabling multi-step workflows with configurable gate logic
@@ -103,9 +103,9 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
-- [ ] 09-01-PLAN.md — Domain FSM (pending_deps/dep_failed), DB migration (job_dependencies table), JobDependencyRepository, DAGConfig (TDD)
-- [ ] 09-02-PLAN.md — DependencyResolver with all/any/threshold gate evaluation, failure cascading, CompletionHook wiring (TDD)
-- [ ] 09-03-PLAN.md — DepTimeoutSweep, force-resolve control extension, DAG metrics, main.go integration
+- [x] 09-01-PLAN.md — Domain FSM (pending_deps/dep_failed), DB migration (job_dependencies table), JobDependencyRepository, DAGConfig (TDD)
+- [x] 09-02-PLAN.md — DependencyResolver with all/any/threshold gate evaluation, failure cascading, CompletionHook wiring (TDD)
+- [x] 09-03-PLAN.md — DepTimeoutSweep, force-resolve control extension, DAG metrics, main.go integration
 
 ### Phase 10: Backpressure
 **Goal**: The system throttles job creation and dispatch under load, preventing queue explosion while maintaining tenant isolation
@@ -163,8 +163,8 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12
 | 5.1. HandlerRef Persistence Fix | v1.0 | 1/1 | Complete | 2026-02-24 |
 | 6. Observability Foundation | v1.1 | 2/2 | Complete | 2026-02-25 |
 | 7. Two-Tier Time Wheel | v1.1 | 3/3 | Complete | 2026-02-25 |
-| 8. WebSocket Dispatch and Control Plane | v1.1 | 0/? | Not started | - |
-| 9. DAG Runtime Resolution | v1.1 | 0/? | Not started | - |
+| 8. WebSocket Dispatch and Control Plane | v1.1 | 3/3 | Complete | 2026-02-26 |
+| 9. DAG Runtime Resolution | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Backpressure | v1.1 | 0/? | Not started | - |
 | 11. History API | v1.1 | 0/? | Not started | - |
 | 12. Data Retention | v1.1 | 0/? | Not started | - |
