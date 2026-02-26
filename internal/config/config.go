@@ -14,6 +14,7 @@ import (
 	"github.com/knadh/koanf/providers/env"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
+	"github.com/tickengine/tick-engine/internal/backpressure"
 )
 
 // Config is the top-level application configuration.
@@ -28,8 +29,9 @@ type Config struct {
 	Dispatcher DispatcherConfig `koanf:"dispatcher"`
 	Wheel      WheelConfig      `koanf:"wheel"`
 	WebSocket  WebSocketConfig  `koanf:"websocket"`
-	Control    ControlConfig    `koanf:"control"`
-	DAG        DAGConfig        `koanf:"dag"`
+	Control      ControlConfig                  `koanf:"control"`
+	DAG          DAGConfig                      `koanf:"dag"`
+	Backpressure backpressure.BackpressureConfig `koanf:"backpressure"`
 }
 
 // WheelConfig holds per-partition time wheel settings.
@@ -188,7 +190,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"dag", "websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"backpressure", "dag", "websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -353,6 +355,20 @@ func (c *Config) applyDefaults() error {
 		c.DAG.MaxCascadeDepth = 100
 	}
 
+	// Backpressure defaults
+	if c.Backpressure.PerTenantHighWater == 0 {
+		c.Backpressure.PerTenantHighWater = 1000
+	}
+	if c.Backpressure.PerTenantLowWater == 0 {
+		c.Backpressure.PerTenantLowWater = 500
+	}
+	if c.Backpressure.GlobalCeiling == 0 {
+		c.Backpressure.GlobalCeiling = 10000
+	}
+	if c.Backpressure.MinHoldTime == 0 {
+		c.Backpressure.MinHoldTime = 10 * time.Second
+	}
+
 	// Cluster defaults
 	if c.Cluster.BindAddr == "" {
 		c.Cluster.BindAddr = "127.0.0.1:7946"
@@ -442,6 +458,17 @@ func (c *Config) Validate() error {
 	}
 	if c.WebSocket.HintAckTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("websocket.hint_ack_timeout must be > 0, got %s", c.WebSocket.HintAckTimeout))
+	}
+
+	// Backpressure validation
+	if c.Backpressure.PerTenantHighWater <= c.Backpressure.PerTenantLowWater {
+		errs = append(errs, fmt.Errorf("backpressure.per_tenant_high_water (%d) must be > backpressure.per_tenant_low_water (%d)", c.Backpressure.PerTenantHighWater, c.Backpressure.PerTenantLowWater))
+	}
+	if c.Backpressure.GlobalCeiling <= 0 {
+		errs = append(errs, fmt.Errorf("backpressure.global_ceiling must be > 0, got %d", c.Backpressure.GlobalCeiling))
+	}
+	if c.Backpressure.MinHoldTime <= 0 {
+		errs = append(errs, fmt.Errorf("backpressure.min_hold_time must be > 0, got %s", c.Backpressure.MinHoldTime))
 	}
 
 	validLevels := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}

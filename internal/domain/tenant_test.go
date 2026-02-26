@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -126,6 +127,46 @@ func TestTenantTransitionTo_UpdatedAtChanges(t *testing.T) {
 	if !tenant.UpdatedAt.After(originalTime) {
 		t.Errorf("expected UpdatedAt to change after transition, got %v", tenant.UpdatedAt)
 	}
+}
+
+func TestParseQuotaConfig_BackpressureFields(t *testing.T) {
+	t.Run("with_backpressure_overrides", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"quotas": {
+				"max_schedules": 500,
+				"max_concurrent_jobs": 50,
+				"qps_limit": 25.0,
+				"qps_burst": 5,
+				"backpressure_high_water": 2000,
+				"backpressure_low_water": 800
+			}
+		}`)
+
+		cfg := ParseQuotaConfig(raw)
+		if cfg.BackpressureHighWater != 2000 {
+			t.Errorf("BackpressureHighWater = %d, want 2000", cfg.BackpressureHighWater)
+		}
+		if cfg.BackpressureLowWater != 800 {
+			t.Errorf("BackpressureLowWater = %d, want 800", cfg.BackpressureLowWater)
+		}
+	})
+
+	t.Run("without_backpressure_fields", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"quotas": {
+				"max_schedules": 500,
+				"max_concurrent_jobs": 50
+			}
+		}`)
+
+		cfg := ParseQuotaConfig(raw)
+		if cfg.BackpressureHighWater != 0 {
+			t.Errorf("BackpressureHighWater = %d, want 0 (use system default)", cfg.BackpressureHighWater)
+		}
+		if cfg.BackpressureLowWater != 0 {
+			t.Errorf("BackpressureLowWater = %d, want 0 (use system default)", cfg.BackpressureLowWater)
+		}
+	})
 }
 
 func TestTenantTransitionTo_StateChangesToTarget(t *testing.T) {

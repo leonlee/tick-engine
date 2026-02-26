@@ -35,10 +35,12 @@ type Tenant struct {
 // TenantQuotaConfig represents the quota limits extracted from Tenant.Config JSONB.
 // Default values are applied when fields are zero or config is nil.
 type TenantQuotaConfig struct {
-	MaxSchedules      int     `json:"max_schedules"`
-	MaxConcurrentJobs int     `json:"max_concurrent_jobs"`
-	QPSLimit          float64 `json:"qps_limit"`
-	QPSBurst          int     `json:"qps_burst"`
+	MaxSchedules          int     `json:"max_schedules"`
+	MaxConcurrentJobs     int     `json:"max_concurrent_jobs"`
+	QPSLimit              float64 `json:"qps_limit"`
+	QPSBurst              int     `json:"qps_burst"`
+	BackpressureHighWater int     `json:"backpressure_high_water"` // 0 = use system default
+	BackpressureLowWater  int     `json:"backpressure_low_water"`  // 0 = use system default
 }
 
 // DefaultQuotaConfig returns sensible defaults for tenants without explicit quota config.

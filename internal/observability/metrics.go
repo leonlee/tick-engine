@@ -32,6 +32,7 @@ var AllowedLabels = map[string]struct{}{
 	"policy":       {},
 	"state":        {},
 	"action":       {},
+	"executor_id":  {},
 }
 
 const metricPrefix = "te_"
@@ -255,6 +256,39 @@ var (
 		Name: "te_dep_resolved_total",
 		Help: "Total successful dependency resolutions",
 	}, []string{"action"}) // action: "resolved", "dep_failed", "force_resolved"
+
+	// Phase 10 metrics: Backpressure.
+
+	// BackpressureActive tracks whether backpressure is currently active per tenant (0=normal, 1=active).
+	BackpressureActive = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_backpressure_active",
+		Help: "Whether backpressure is currently active per tenant (0=normal, 1=active)",
+	}, []string{"tenant_id"})
+
+	// BackpressureSuppressions counts total materialization suppression events.
+	BackpressureSuppressions = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_backpressure_suppressions_total",
+		Help: "Total materialization suppression events due to backpressure",
+	}, []string{"tenant_id"})
+
+	// BackpressureDuration tracks how long backpressure stays active per activation.
+	BackpressureDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "te_backpressure_duration_seconds",
+		Help:    "Duration of backpressure activation periods",
+		Buckets: []float64{10, 30, 60, 120, 300, 600, 1800, 3600},
+	})
+
+	// ExecutorAvailableSlots tracks available job slots per connected executor.
+	ExecutorAvailableSlots = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_executor_available_slots",
+		Help: "Available job slots per connected executor",
+	}, []string{"executor_id"})
+
+	// ExecutorMaxSlots tracks maximum job slots per connected executor.
+	ExecutorMaxSlots = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "te_executor_max_slots",
+		Help: "Maximum job slots per connected executor",
+	}, []string{"executor_id"})
 )
 
 // RegisterMetrics registers all metrics with the custom registry.
@@ -280,5 +314,10 @@ func RegisterMetrics(reg *Registry) {
 		DepResolutionLatency,
 		DepTimeoutTotal,
 		DepResolvedTotal,
+		BackpressureActive,
+		BackpressureSuppressions,
+		BackpressureDuration,
+		ExecutorAvailableSlots,
+		ExecutorMaxSlots,
 	)
 }
