@@ -181,7 +181,7 @@ func (wm *WheelManager) OnPartitionLost(partitionID int) {
 	observability.TickDrift.WithLabelValues(pidStr).Set(0)
 	observability.WheelSize.WithLabelValues(pidStr).Set(0)
 
-	wm.logger.Info("wheel cleared for lost partition",
+	wm.logger.Info("wheel cleared for lost partition", // nolint:bare-slog -- lifecycle method, no ctx
 		"partition_id", partitionID,
 	)
 }
@@ -314,7 +314,7 @@ func (wm *WheelManager) Stop(ctx context.Context) {
 
 	wm.dispatchQueue.Close()
 
-	wm.logger.Info("wheel manager stopped")
+	wm.logger.Info("wheel manager stopped") // nolint:bare-slog -- shutdown lifecycle
 }
 
 // promotionEntryToWheelEntry converts a repository.PromotionEntry to a WheelEntry.
