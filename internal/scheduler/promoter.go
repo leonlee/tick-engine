@@ -62,10 +62,15 @@ func NewPromoter(cfg PromoterConfig, partitionID int, store PromotionStore, logg
 // The loop performs an initial promotion on startup, then responds to either
 // event-driven notifications or periodic poll ticks.
 func (p *Promoter) Run(ctx context.Context) {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "promoter"),
+		slog.Int("partition_id", p.partitionID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	// Initial promotion on startup.
 	if _, err := p.Promote(ctx); err != nil {
-		p.logger.Error("initial promotion failed",
-			"partition_id", p.partitionID,
+		logger.Error("initial promotion failed",
 			"error", err,
 		)
 	}
@@ -79,15 +84,13 @@ func (p *Promoter) Run(ctx context.Context) {
 			return
 		case <-p.notifyCh:
 			if _, err := p.Promote(ctx); err != nil {
-				p.logger.Error("event-driven promotion failed",
-					"partition_id", p.partitionID,
+				logger.Error("event-driven promotion failed",
 					"error", err,
 				)
 			}
 		case <-ticker.C:
 			if _, err := p.Promote(ctx); err != nil {
-				p.logger.Error("poll promotion failed",
-					"partition_id", p.partitionID,
+				logger.Error("poll promotion failed",
 					"error", err,
 				)
 			}

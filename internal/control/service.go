@@ -115,6 +115,13 @@ func (s *CommandService) Accept(ctx context.Context, cmd *wsconn.ControlCommand)
 		cmd.CommandID = domain.NewID().String()
 	}
 
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "control"),
+		slog.String("command_id", cmd.CommandID),
+		slog.String("action", cmd.Action),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	// Apply default TTL if not specified.
 	if cmd.TTLSeconds <= 0 {
 		cmd.TTLSeconds = int64(s.defaultTTL.Seconds())
@@ -161,9 +168,7 @@ func (s *CommandService) Accept(ctx context.Context, cmd *wsconn.ControlCommand)
 
 	observability.ControlCommandsIssued.WithLabelValues(cmd.Action).Inc()
 
-	s.logger.Info("control command dispatched",
-		"command_id", cmd.CommandID,
-		"action", cmd.Action,
+	logger.Info("control command dispatched",
 		"target_type", cmd.TargetType,
 		"target_id", cmd.TargetID,
 	)
@@ -174,6 +179,8 @@ func (s *CommandService) Accept(ctx context.Context, cmd *wsconn.ControlCommand)
 // handleForceResolve processes a force_resolve command by calling the
 // ForceResolver directly. The target_id format is "jobID:scheduleID".
 func (s *CommandService) handleForceResolve(ctx context.Context, cmd *wsconn.ControlCommand, status *CommandStatus) error {
+	logger := observability.LogFromContext(ctx)
+
 	if s.forceResolver == nil {
 		s.mu.Lock()
 		status.Status = "failed"
@@ -209,8 +216,7 @@ func (s *CommandService) handleForceResolve(ctx context.Context, cmd *wsconn.Con
 
 	observability.ControlCommandsIssued.WithLabelValues(cmd.Action).Inc()
 
-	s.logger.Info("force_resolve command executed",
-		"command_id", cmd.CommandID,
+	logger.Info("force_resolve command executed",
 		"job_id", jobID,
 		"schedule_id", scheduleID,
 	)

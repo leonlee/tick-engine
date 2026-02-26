@@ -60,8 +60,9 @@ func NewDepTimeoutSweep(
 // Run starts the periodic timeout sweep. It blocks until ctx is cancelled.
 func (s *DepTimeoutSweep) Run(ctx context.Context) {
 	ctx = observability.WithCorrelation(ctx,
-		slog.String("component", "dep_timeout_sweep"),
+		slog.String("component", "dag_sweep"),
 	)
+	logger := observability.LogFromContext(ctx)
 
 	ticker := time.NewTicker(s.sweepInterval)
 	defer ticker.Stop()
@@ -73,7 +74,7 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 		case <-ticker.C:
 			expired, err := s.sweep(ctx)
 			if err != nil {
-				s.logger.Error("dep timeout sweep failed", "error", err)
+				logger.Error("dep timeout sweep failed", "error", err)
 				continue
 			}
 			s.logger.Debug("dep timeout sweep completed", "expired", expired)
@@ -83,6 +84,8 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 
 // sweep performs a single pass: finds and transitions expired pending_deps jobs.
 func (s *DepTimeoutSweep) sweep(ctx context.Context) (int, error) {
+	logger := observability.LogFromContext(ctx)
+
 	jobs, err := s.depStore.FindPendingDepsJobsPastDeadline(ctx, s.depTimeoutMs)
 	if err != nil {
 		return 0, fmt.Errorf("find expired jobs: %w", err)
@@ -95,7 +98,7 @@ func (s *DepTimeoutSweep) sweep(ctx context.Context) (int, error) {
 	expired := 0
 	for _, pdj := range jobs {
 		if err := s.timeoutJob(ctx, pdj); err != nil {
-			s.logger.Error("failed to timeout pending_deps job",
+			logger.Error("failed to timeout pending_deps job",
 				"job_id", pdj.JobID,
 				"schedule_id", pdj.ScheduleID,
 				"error", err,
@@ -111,6 +114,12 @@ func (s *DepTimeoutSweep) sweep(ctx context.Context) (int, error) {
 // timeoutJob transitions a single job from pending_deps to dep_failed,
 // sets timeout metadata, and cascades via the completion hook.
 func (s *DepTimeoutSweep) timeoutJob(ctx context.Context, pdj repository.PendingDepsJob) error {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("job_id", pdj.JobID),
+		slog.String("schedule_id", pdj.ScheduleID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	tx, err := s.txPool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -144,17 +153,14 @@ func (s *DepTimeoutSweep) timeoutJob(ctx context.Context, pdj repository.Pending
 	// Cascade dep_failed to downstream dependents.
 	if s.completionHook != nil {
 		if err := s.completionHook.OnJobCompleted(ctx, pdj.JobID, pdj.ScheduleID, pdj.TenantID, domain.JobStateDepFailed); err != nil {
-			s.logger.Error("cascade dep_failed failed after timeout",
-				"job_id", pdj.JobID,
+			logger.Error("cascade dep_failed failed after timeout",
 				"error", err,
 			)
 			// Non-fatal: the job is already dep_failed.
 		}
 	}
 
-	s.logger.Info("dep timeout expired",
-		"job_id", pdj.JobID,
-		"schedule_id", pdj.ScheduleID,
+	logger.Info("dep timeout expired",
 		"tenant_id", pdj.TenantID,
 	)
 

@@ -83,9 +83,13 @@ func NewWheelManager(
 // wheel and promoter for the partition, waits the grace period, rebuilds from
 // DB, runs recovery, then starts the tick goroutine and promoter loop.
 func (wm *WheelManager) OnPartitionAcquired(ctx context.Context, partitionID int) {
-	wm.logger.Info("partition acquired, initializing wheel",
-		"partition_id", partitionID,
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "wheel_manager"),
+		slog.Int("partition_id", partitionID),
 	)
+	logger := observability.LogFromContext(ctx)
+
+	logger.Info("partition acquired, initializing wheel")
 
 	// Create a partition-scoped context.
 	partCtx, cancel := context.WithCancel(ctx)
@@ -117,8 +121,7 @@ func (wm *WheelManager) OnPartitionAcquired(ctx context.Context, partitionID int
 	now := time.Now().UTC()
 	entries, err := wm.store.QueryUpcomingJobs(partCtx, partitionID, now, now.Add(wm.cfg.PromotionWindow), 1000)
 	if err != nil {
-		wm.logger.Error("failed to query upcoming jobs for wheel rebuild",
-			"partition_id", partitionID,
+		logger.Error("failed to query upcoming jobs for wheel rebuild",
 			"error", err,
 		)
 	} else {
@@ -131,8 +134,7 @@ func (wm *WheelManager) OnPartitionAcquired(ctx context.Context, partitionID int
 	// Reconcile in-flight jobs via recovery scanner.
 	if wm.recoveryScanner != nil {
 		if err := wm.recoveryScanner.ScanPartitions(partCtx, []int{partitionID}); err != nil {
-			wm.logger.Error("recovery scan failed during partition acquisition",
-				"partition_id", partitionID,
+			logger.Error("recovery scan failed during partition acquisition",
 				"error", err,
 			)
 		}
@@ -149,8 +151,7 @@ func (wm *WheelManager) OnPartitionAcquired(ctx context.Context, partitionID int
 	// Start promoter goroutine.
 	go promoter.Run(partCtx)
 
-	wm.logger.Info("wheel initialized for partition",
-		"partition_id", partitionID,
+	logger.Info("wheel initialized for partition",
 		"wheel_size", wheel.Size(),
 	)
 }
@@ -189,6 +190,12 @@ func (wm *WheelManager) OnPartitionLost(partitionID int) {
 // drains the current slot, performs per-job DB re-check, and pushes to
 // the dispatch queue.
 func (wm *WheelManager) runTick(ctx context.Context, partitionID int, wheel *TimeWheel, promoter *Promoter) {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "wheel_manager"),
+		slog.Int("partition_id", partitionID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
@@ -201,9 +208,7 @@ func (wm *WheelManager) runTick(ctx context.Context, partitionID int, wheel *Tim
 		case tickTime := <-ticker.C:
 			// Check partition still owned via fencing token.
 			if _, ok := wm.owner.FencingToken(partitionID); !ok {
-				wm.logger.Warn("partition no longer owned, stopping tick goroutine",
-					"partition_id", partitionID,
-				)
+				logger.Warn("partition no longer owned, stopping tick goroutine")
 				return
 			}
 
@@ -228,8 +233,7 @@ func (wm *WheelManager) runTick(ctx context.Context, partitionID int, wheel *Tim
 			// This runs the Promoter inline to load new DB entries.
 			promoted, err := promoter.Promote(ctx)
 			if err != nil {
-				wm.logger.Error("tick-driven promotion failed",
-					"partition_id", partitionID,
+				logger.Error("tick-driven promotion failed",
 					"error", err,
 				)
 			} else {
@@ -246,13 +250,16 @@ func (wm *WheelManager) runTick(ctx context.Context, partitionID int, wheel *Tim
 func (wm *WheelManager) dispatchEntry(ctx context.Context, entry *WheelEntry, partitionID int) {
 	scheduleID := entry.ScheduleID
 
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("job_id", entry.Job.ID.String()),
+		slog.String("schedule_id", scheduleID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	// Per-job DB re-check: verify schedule is still active.
 	active, err := wm.stateChecker.IsScheduleActive(ctx, scheduleID)
 	if err != nil {
-		wm.logger.Error("dispatch-time schedule state check failed, skipping job for recovery",
-			"partition_id", partitionID,
-			"job_id", entry.Job.ID.String(),
-			"schedule_id", scheduleID,
+		logger.Error("dispatch-time schedule state check failed, skipping job for recovery",
 			"error", err,
 		)
 		return
@@ -261,19 +268,12 @@ func (wm *WheelManager) dispatchEntry(ctx context.Context, entry *WheelEntry, pa
 	if !active {
 		// Schedule is paused/cancelled: mark job as skipped in DB.
 		if err := wm.skipper.SkipJob(ctx, entry.Job.ID.String(), scheduleID); err != nil {
-			wm.logger.Error("failed to skip job",
-				"partition_id", partitionID,
-				"job_id", entry.Job.ID.String(),
-				"schedule_id", scheduleID,
+			logger.Error("failed to skip job",
 				"error", err,
 			)
 		}
 		observability.DispatchRecheckSkipped.WithLabelValues(entry.Job.TenantID.String()).Inc()
-		wm.logger.Info("job skipped: schedule no longer active",
-			"partition_id", partitionID,
-			"job_id", entry.Job.ID.String(),
-			"schedule_id", scheduleID,
-		)
+		logger.Info("job skipped: schedule no longer active")
 		return
 	}
 
@@ -285,10 +285,7 @@ func (wm *WheelManager) dispatchEntry(ctx context.Context, entry *WheelEntry, pa
 	})
 	if !ok {
 		// Queue full: leave for recovery scanner. Per RESEARCH.md: ticker must not block.
-		wm.logger.Warn("dispatch queue full, job left for recovery",
-			"partition_id", partitionID,
-			"job_id", entry.Job.ID.String(),
-		)
+		logger.Warn("dispatch queue full, job left for recovery")
 	}
 }
 

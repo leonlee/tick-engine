@@ -103,6 +103,13 @@ func NewDependencyResolver(
 // ForceResolve transitions a job from pending_deps to queued regardless of gate state.
 // Used by admin force-resolve control command.
 func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID string) error {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "dag_resolver"),
+		slog.String("job_id", jobID),
+		slog.String("schedule_id", scheduleID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	start := time.Now()
 
 	tx, err := r.txPool.Begin(ctx)
@@ -118,7 +125,7 @@ func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID
 
 	// Apply priority boost (admin-unblocked jobs were already waiting).
 	if err := r.jobUpdater.BoostPriorityInTx(ctx, tx, jobID, scheduleID, r.priorityBoost); err != nil {
-		r.logger.Warn("failed to boost priority on force-resolve", "job_id", jobID, "error", err)
+		logger.Warn("failed to boost priority on force-resolve", "error", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -128,18 +135,26 @@ func (r *DependencyResolver) ForceResolve(ctx context.Context, jobID, scheduleID
 	observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
 	observability.DepResolvedTotal.WithLabelValues("force_resolved").Inc()
 
-	r.logger.Info("force-resolved job", "job_id", jobID, "schedule_id", scheduleID)
+	logger.Info("force-resolved job")
 	return nil
 }
 
 // OnJobCompleted implements CompletionHook. It evaluates downstream
 // dependencies for the completed upstream job.
 func (r *DependencyResolver) OnJobCompleted(ctx context.Context, jobID, scheduleID, tenantID string, finalState domain.State) error {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("component", "dag_resolver"),
+		slog.String("job_id", jobID),
+		slog.String("schedule_id", scheduleID),
+		slog.String("tenant_id", tenantID),
+	)
 	return r.onJobCompletedAtDepth(ctx, jobID, scheduleID, tenantID, finalState, 0)
 }
 
 // onJobCompletedAtDepth is the internal implementation that tracks cascade depth.
 func (r *DependencyResolver) onJobCompletedAtDepth(ctx context.Context, jobID, scheduleID, tenantID string, finalState domain.State, depth int) error {
+	logger := observability.LogFromContext(ctx)
+
 	// Find all downstream edges where this job is upstream.
 	edges, err := r.depStore.FindDownstreamEdges(ctx, jobID, scheduleID)
 	if err != nil {
@@ -163,7 +178,7 @@ func (r *DependencyResolver) onJobCompletedAtDepth(ctx context.Context, jobID, s
 	// Resolve each downstream.
 	for key := range grouped {
 		if err := r.resolveDownstream(ctx, key.jobID, key.scheduleID, finalState, depth); err != nil {
-			r.logger.Error("failed to resolve downstream",
+			logger.Error("failed to resolve downstream",
 				"upstream_job_id", jobID,
 				"downstream_job_id", key.jobID,
 				"error", err,
@@ -177,6 +192,12 @@ func (r *DependencyResolver) onJobCompletedAtDepth(ctx context.Context, jobID, s
 // resolveDownstream evaluates gate conditions for a single downstream job
 // and transitions it if the gate is satisfied or failed.
 func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJobID, downstreamScheduleID string, upstreamFinalState domain.State, depth int) error {
+	ctx = observability.WithCorrelation(ctx,
+		slog.String("downstream_job_id", downstreamJobID),
+		slog.String("downstream_schedule_id", downstreamScheduleID),
+	)
+	logger := observability.LogFromContext(ctx)
+
 	start := time.Now()
 
 	// Begin a transaction.
@@ -233,8 +254,7 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
 		observability.DepResolvedTotal.WithLabelValues("resolved").Inc()
 
-		r.logger.Info("downstream job unblocked",
-			"downstream_job_id", downstreamJobID,
+		logger.Info("downstream job unblocked",
 			"tenant_id", tenantID,
 		)
 
@@ -255,23 +275,20 @@ func (r *DependencyResolver) resolveDownstream(ctx context.Context, downstreamJo
 		observability.DepResolutionLatency.Observe(time.Since(start).Seconds())
 		observability.DepResolvedTotal.WithLabelValues("dep_failed").Inc()
 
-		r.logger.Warn("downstream job dep_failed",
-			"downstream_job_id", downstreamJobID,
+		logger.Warn("downstream job dep_failed",
 			"tenant_id", tenantID,
 		)
 
 		// Cascade: dep_failed propagates to further downstream jobs.
 		if depth+1 < r.maxCascadeDepth {
 			if err := r.onJobCompletedAtDepth(ctx, downstreamJobID, downstreamScheduleID, tenantID, domain.JobStateDepFailed, depth+1); err != nil {
-				r.logger.Error("cascade resolution failed",
-					"downstream_job_id", downstreamJobID,
+				logger.Error("cascade resolution failed",
 					"depth", depth+1,
 					"error", err,
 				)
 			}
 		} else {
-			r.logger.Error("cascade depth limit exceeded",
-				"downstream_job_id", downstreamJobID,
+			logger.Error("cascade depth limit exceeded",
 				"depth", depth+1,
 				"max_cascade_depth", r.maxCascadeDepth,
 			)
