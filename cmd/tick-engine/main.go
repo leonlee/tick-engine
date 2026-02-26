@@ -16,6 +16,7 @@ import (
 	"github.com/tickengine/tick-engine/internal/cluster"
 	"github.com/tickengine/tick-engine/internal/config"
 	"github.com/tickengine/tick-engine/internal/control"
+	"github.com/tickengine/tick-engine/internal/dag"
 	"github.com/tickengine/tick-engine/internal/dispatch"
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
@@ -205,6 +206,22 @@ func main() {
 	// Example: dispatcher.Register("my-handler", myHandler)
 	logger.Info("dispatcher created")
 
+	// 6.4 DAG dependency resolution wiring
+	depRepo := repository.NewPgJobDependencyRepository(pools.General)
+	jobStateUpdater := repository.NewJobStateUpdater(pools.General)
+
+	depResolver := dag.NewDependencyResolver(
+		depRepo,         // DependencyStore
+		jobStateUpdater, // JobStateUpdater
+		pools.General,   // TxBeginner
+		cfg.DAG.MaxCascadeDepth,
+		logger,
+	)
+
+	// Set DAG completion hook on Dispatcher (handleSuccess, handleDeadLetter).
+	dispatcher.SetCompletionHook(depResolver)
+	logger.Info("DAG resolver created and wired to dispatcher")
+
 	// 6.5 Recovery scanner (scans owned partitions for stale/orphaned jobs)
 	recoveryScanner := dispatch.NewRecoveryScanner(
 		jobRepo,
@@ -254,9 +271,10 @@ func main() {
 	}
 
 	resultHandler := &wsResultHandler{
-		jobStore: jobRepo,
-		txPool:   pools.General,
-		logger:   logger,
+		jobStore:       jobRepo,
+		txPool:         pools.General,
+		completionHook: depResolver, // DAG resolution on WS results
+		logger:         logger,
 	}
 
 	executorHub := wsconn.NewExecutorHub(wsconn.HubConfig{
@@ -310,6 +328,24 @@ func main() {
 	}()
 	logger.Info("dispatch queue drain started")
 
+	// 6.8 DAG timeout sweep goroutine
+	depSweep := dag.NewDepTimeoutSweep(
+		depRepo,                                       // SweepStore
+		jobStateUpdater,                               // JobStateUpdater
+		pools.General,                                 // TxBeginner
+		cfg.DAG.DepTimeoutDefault.Milliseconds(),      // default timeout in ms
+		cfg.DAG.SweepInterval,                         // sweep interval
+		depResolver,                                   // CompletionHook for cascading
+		logger,
+	)
+
+	sweepCtx, cancelSweep := context.WithCancel(ctx)
+	go depSweep.Run(sweepCtx)
+	logger.Info("DAG timeout sweep started",
+		"interval", cfg.DAG.SweepInterval,
+		"timeout_default", cfg.DAG.DepTimeoutDefault,
+	)
+
 	// 7. API dependencies + router (general pool for repositories)
 	ready := &atomic.Bool{}
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
@@ -328,6 +364,7 @@ func main() {
 
 	// 7.7 Control plane wiring.
 	commandService := control.NewCommandService(executorHub, time.Duration(cfg.Control.DefaultTTLSeconds)*time.Second, logger)
+	commandService.SetForceResolver(depResolver) // DAG force-resolve via control plane
 	controlHandler := control.NewControlHandler(commandService, logger)
 	control.RegisterControlRoutes(router, controlHandler)
 	logger.Info("control plane routes registered")
@@ -385,7 +422,7 @@ func main() {
 	logger.Info("application ready")
 
 	// 10. Wait for signal + graceful shutdown
-	// Order: HTTP -> Ops -> Materializer -> WheelManager -> WS Server -> ExecutorHub -> Dispatcher -> Recovery Scanner -> Lease Manager -> Raft -> Pools
+	// Order: HTTP -> Ops -> Materializer -> WheelManager -> WS Server -> ExecutorHub -> Dispatcher -> DAG Sweep -> Recovery Scanner -> Lease Manager -> Raft -> Pools
 	<-sigCh
 	logger.Info("shutdown signal received")
 
@@ -426,6 +463,10 @@ func main() {
 	// Stop Dispatcher (drain in-flight jobs, cancel active contexts).
 	dispatcher.Stop(shutdownCtx)
 	logger.Info("dispatcher stopped")
+
+	// Stop DAG timeout sweep (after dispatcher so it can process final cascades).
+	cancelSweep()
+	logger.Info("DAG timeout sweep stopped")
 
 	// Stop Recovery Scanner.
 	cancelRecovery()
