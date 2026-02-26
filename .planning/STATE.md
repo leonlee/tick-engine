@@ -9,12 +9,12 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 9.1 of 12 (Integration & Metrics Polish) -- Plan 2/3 Complete (01, 03 done; 02 remaining)
-Plan: 2 of 3
-Status: In progress
-Last activity: 2026-02-26 -- Completed 09.1-01-PLAN.md (Metrics wiring + PendingDepsGauge + type safety)
+Phase: 9.1 of 12 (Integration & Metrics Polish) -- Plan 3/3 Complete (all done)
+Plan: 3 of 3
+Status: Phase 9.1 complete
+Last activity: 2026-02-26 -- Completed 09.1-02-PLAN.md (Correlation logging retrofit + CI check)
 
-Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
+Progress: v1.0 [##########] 100% | v1.1 [#########.] ~70%
 
 ## Performance Metrics
 
@@ -24,9 +24,9 @@ Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 14
-- Average duration: 4.9min
-- Total execution time: 1.13 hours
+- Total plans completed: 15
+- Average duration: 5.1min
+- Total execution time: 1.28 hours
 
 **By Phase (v1.1):**
 
@@ -36,7 +36,7 @@ Progress: v1.0 [##########] 100% | v1.1 [########..] ~65%
 | 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
 | 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
 | 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
-| 9.1 - Integration & Metrics Polish | 2/3 | 13min | 6.5min |
+| 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
 | 10 - Backpressure | 0/? | -- | -- |
 | 11 - History API | 0/? | -- | -- |
 | 12 - Data Retention | 0/? | -- | -- |
@@ -89,6 +89,8 @@ v1.1 architectural constraints:
 - [Phase 09.1]: ControlCommandsIssued recorded at both Accept return paths (normal + force_resolve)
 - [Phase 09.1]: DrainTimeout defaults to 30s, configurable via wheel.drain_timeout
 - [Phase 09.1]: Drain goroutine done-channel pattern: defer close(drainDone), caller select-waits with timeout
+- [Phase 09.1]: Hub retains struct logger with manual executor_id fields (hybrid pattern, no ctx threading through event loop)
+- [Phase 09.1]: CI grep check on maintained file list for bare slog regression prevention (scripts/check-bare-slog.sh)
 
 ### Pending Todos
 
@@ -108,5 +110,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-26
-Stopped at: Completed 09.1-01-PLAN.md (Metrics wiring + PendingDepsGauge + type safety) and 09.1-03-PLAN.md (drain goroutine shutdown race)
-Next step: Execute 09.1-02-PLAN.md (correlation logging retrofit), then Phase 10 (Backpressure)
+Stopped at: Completed 09.1-02-PLAN.md (Correlation logging retrofit + CI check) -- Phase 9.1 fully complete
+Next step: Phase 10 (Backpressure) planning and execution

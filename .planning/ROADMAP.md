@@ -36,7 +36,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - [x] **Phase 7: Two-Tier Time Wheel** - Per-partition memory wheel with 1-second tick, DB minute-bucket promotion, configurable lookahead, and rebalance reconciliation
 - [x] **Phase 8: WebSocket Dispatch and Control Plane** - Persistent executor connections, push-hint/pull-claim dispatch, result reporting, reconnection handling, and operator control commands
 - [x] **Phase 9: DAG Runtime Resolution** - Dependency state tracking with all/any/threshold gates, completion propagation, and timeout-based failure detection
-- [ ] **Phase 9.1: Integration & Metrics Polish** - Wire uncalled metrics, fix gauge accounting, replace string literals with domain constants, add correlation logging, and fix shutdown race (INSERTED — gap closure)
+- [x] **Phase 9.1: Integration & Metrics Polish** - Wire uncalled metrics, fix gauge accounting, replace string literals with domain constants, add correlation logging, and fix shutdown race (INSERTED — gap closure)
 - [ ] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation
 - [ ] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range
 - [ ] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods
@@ -123,7 +123,7 @@ Plans:
 
 Plans:
 - [x] 09.1-01-PLAN.md — Wire 9 unwired metrics, fix PendingDepsGauge accounting, replace string literals with domain constants, metric unit tests
-- [ ] 09.1-02-PLAN.md — Retrofit correlation logging on 6 hot-path files, CI grep check for bare slog regressions
+- [x] 09.1-02-PLAN.md — Retrofit correlation logging on 6 hot-path files, CI grep check for bare slog regressions
 - [x] 09.1-03-PLAN.md — Drain goroutine done-channel + DrainTimeout config, shutdown ordering integration test
 
 ### Phase 10: Backpressure
@@ -184,7 +184,7 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12
 | 7. Two-Tier Time Wheel | v1.1 | 3/3 | Complete | 2026-02-25 |
 | 8. WebSocket Dispatch and Control Plane | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 9. DAG Runtime Resolution | v1.1 | 3/3 | Complete | 2026-02-26 |
-| 9.1. Integration & Metrics Polish | v1.1 | 2/3 | In progress | - |
+| 9.1. Integration & Metrics Polish | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Backpressure | v1.1 | 0/? | Not started | - |
 | 11. History API | v1.1 | 0/? | Not started | - |
 | 12. Data Retention | v1.1 | 0/? | Not started | - |
