@@ -13,6 +13,7 @@ import (
 
 	"github.com/tickengine/tick-engine/internal/api"
 	"github.com/tickengine/tick-engine/internal/api/handler"
+	"github.com/tickengine/tick-engine/internal/backpressure"
 	"github.com/tickengine/tick-engine/internal/cluster"
 	"github.com/tickengine/tick-engine/internal/config"
 	"github.com/tickengine/tick-engine/internal/control"
@@ -53,7 +54,8 @@ func (a *dispatcherAdapter) Dispatch(ctx context.Context, job *domain.Job, handl
 type wsResultHandler struct {
 	jobStore       dispatch.JobStore
 	txPool         dispatch.TxBeginner
-	completionHook dispatch.CompletionHook // nil-safe: set after construction
+	completionHook dispatch.CompletionHook          // nil-safe: set after construction
+	depthTracker   *backpressure.QueueDepthTracker // nil-safe: raw gauge fallback
 	logger         *slog.Logger
 }
 
@@ -79,7 +81,13 @@ func (h *wsResultHandler) HandleResult(ctx context.Context, result *wsconn.Resul
 	}
 
 	// Decrement queue depth gauge (matches materializer increment).
-	observability.QueueDepth.WithLabelValues("").Dec()
+	// Use depthTracker for atomic counter consistency when available;
+	// fall back to raw gauge decrement (preserving pre-Phase 13 behavior).
+	if h.depthTracker != nil {
+		h.depthTracker.Dec(result.TenantID)
+	} else {
+		observability.QueueDepth.WithLabelValues(result.TenantID).Dec()
+	}
 
 	// Notify DAG resolver of WebSocket result completion.
 	if h.completionHook != nil {
@@ -87,8 +95,7 @@ func (h *wsResultHandler) HandleResult(ctx context.Context, result *wsconn.Resul
 		if result.Status != "succeeded" {
 			finalState = domain.JobStateFailed
 		}
-		// Pass empty tenantID; the resolver can query it when needed.
-		if err := h.completionHook.OnJobCompleted(ctx, result.JobID, result.ScheduleID, "", finalState); err != nil {
+		if err := h.completionHook.OnJobCompleted(ctx, result.JobID, result.ScheduleID, result.TenantID, finalState); err != nil {
 			h.logger.Error("completion hook failed on ws result",
 				"job_id", result.JobID,
 				"error", err,
@@ -134,6 +141,29 @@ func main() {
 	metricsRegistry := observability.NewRegistry()
 	observability.RegisterMetrics(metricsRegistry)
 	logger.Info("metrics registry initialized")
+
+	// 1.6 Backpressure subsystem (optional -- controlled by TICK_BP_ENABLED)
+	var (
+		depthTracker *backpressure.QueueDepthTracker
+		bpMonitor    *backpressure.BackpressureMonitor
+	)
+	if config.BPEnabled() {
+		bpCfg := config.ApplyBPEnvOverrides(cfg.Backpressure, logger)
+		if err := bpCfg.Validate(); err != nil {
+			logger.Error("backpressure config validation failed", "error", err)
+			os.Exit(1)
+		}
+		depthTracker = backpressure.NewQueueDepthTracker()
+		bpMonitor = backpressure.NewBackpressureMonitor(bpCfg, depthTracker, nil, logger)
+		logger.Info("backpressure enabled",
+			"high_water", bpCfg.PerTenantHighWater,
+			"low_water", bpCfg.PerTenantLowWater,
+			"global_ceiling", bpCfg.GlobalCeiling,
+			"min_hold_time", bpCfg.MinHoldTime,
+		)
+	} else {
+		logger.Info("backpressure disabled (TICK_BP_ENABLED=false)")
+	}
 
 	// 2. Pools (do NOT defer Close -- shutdown is explicit and ordered)
 	pools, err := postgres.NewPools(ctx, cfg.DB)
@@ -274,7 +304,8 @@ func main() {
 	resultHandler := &wsResultHandler{
 		jobStore:       jobRepo,
 		txPool:         pools.General,
-		completionHook: depResolver, // DAG resolution on WS results
+		completionHook: depResolver,   // DAG resolution on WS results
+		depthTracker:   depthTracker,  // nil when BP disabled
 		logger:         logger,
 	}
 
@@ -414,7 +445,7 @@ func main() {
 		BatchSize:        cfg.Scheduler.BatchSize,
 		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
 		MaxCatchupWindow: 24 * time.Hour,
-	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, nil, nil, logger)
+	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, bpMonitor, depthTracker, logger)
 
 	go func() {
 		if err := materializer.Run(ctx); err != nil && err != context.Canceled {
