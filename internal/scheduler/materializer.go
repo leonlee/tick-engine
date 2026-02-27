@@ -280,12 +280,7 @@ func (m *Materializer) processSchedule(
 		inserted, err := m.occWriter.InsertInTx(ctx, tx, occ, fencingToken)
 		if err != nil {
 			if errors.Is(err, partition.ErrStaleFencingToken) {
-				logger.Warn("stale fencing token detected, skipping partition",
-					"partition_id", def.PartitionID,
-					"stale_token", fencingToken,
-				)
-				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
-				m.owner.OnStaleToken(def.PartitionID)
+				m.handleStaleFencingToken(logger, err, def.PartitionID, fencingToken, "occurrence insert")
 				return nil
 			}
 			return fmt.Errorf("insert occurrence: %w", err)
@@ -337,12 +332,7 @@ func (m *Materializer) processSchedule(
 		// Archive the schedule within the transaction (fenced).
 		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
 			if errors.Is(err, partition.ErrStaleFencingToken) {
-				logger.Warn("stale fencing token detected during archive, skipping partition",
-					"partition_id", def.PartitionID,
-					"stale_token", fencingToken,
-				)
-				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
-				m.owner.OnStaleToken(def.PartitionID)
+				m.handleStaleFencingToken(logger, err, def.PartitionID, fencingToken, "archive one-time schedule")
 				return nil
 			}
 			return fmt.Errorf("archive one-time schedule: %w", err)
@@ -354,12 +344,7 @@ func (m *Materializer) processSchedule(
 		nextFireTime = nil
 		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
 			if errors.Is(err, partition.ErrStaleFencingToken) {
-				logger.Warn("stale fencing token detected during archive, skipping partition",
-					"partition_id", def.PartitionID,
-					"stale_token", fencingToken,
-				)
-				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
-				m.owner.OnStaleToken(def.PartitionID)
+				m.handleStaleFencingToken(logger, err, def.PartitionID, fencingToken, "archive ended schedule")
 				return nil
 			}
 			return fmt.Errorf("archive ended schedule: %w", err)
@@ -370,12 +355,7 @@ func (m *Materializer) processSchedule(
 	if def.EndAt != nil && nextFireTime == nil && def.Type != "one_time" {
 		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
 			if errors.Is(err, partition.ErrStaleFencingToken) {
-				logger.Warn("stale fencing token detected during archive, skipping partition",
-					"partition_id", def.PartitionID,
-					"stale_token", fencingToken,
-				)
-				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
-				m.owner.OnStaleToken(def.PartitionID)
+				m.handleStaleFencingToken(logger, err, def.PartitionID, fencingToken, "archive ended schedule (no next fire)")
 				return nil
 			}
 			return fmt.Errorf("archive ended schedule: %w", err)
@@ -386,12 +366,7 @@ func (m *Materializer) processSchedule(
 	if err := m.occWriter.AdvanceCheckpointInTx(ctx, tx, def.ID.String(), def.PartitionID,
 		lastFireTime, nextFireTime, now, fencingToken); err != nil {
 		if errors.Is(err, partition.ErrStaleFencingToken) {
-			logger.Warn("stale fencing token detected during checkpoint advance, skipping partition",
-				"partition_id", def.PartitionID,
-				"stale_token", fencingToken,
-			)
-			observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
-			m.owner.OnStaleToken(def.PartitionID)
+			m.handleStaleFencingToken(logger, err, def.PartitionID, fencingToken, "checkpoint advance")
 			return nil
 		}
 		return fmt.Errorf("advance checkpoint: %w", err)
@@ -522,9 +497,36 @@ func (m *Materializer) archiveScheduleInTx(ctx context.Context, tx pgx.Tx, sched
 		return fmt.Errorf("archive schedule state: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return partition.ErrStaleFencingToken
+		var currentToken int64
+		tokenErr := tx.QueryRow(ctx,
+			`SELECT fencing_token FROM partition_leases WHERE partition_id = $1`,
+			partitionID,
+		).Scan(&currentToken)
+		if tokenErr != nil {
+			return partition.ErrStaleFencingToken
+		}
+		return &repository.StaleFencingTokenError{CurrentToken: currentToken}
 	}
 	return nil
+}
+
+// handleStaleFencingToken logs a WARN with both token values, emits metric, and notifies owner.
+func (m *Materializer) handleStaleFencingToken(logger *slog.Logger, err error, partitionID int, fencingToken int64, context string) {
+	var currentTokenStr string
+	var staleErr *repository.StaleFencingTokenError
+	if errors.As(err, &staleErr) {
+		currentTokenStr = fmt.Sprintf("%d", staleErr.CurrentToken)
+	} else {
+		currentTokenStr = "unknown"
+	}
+	logger.Warn("stale fencing token detected, skipping partition",
+		"partition_id", partitionID,
+		"stale_token", fencingToken,
+		"current_token", currentTokenStr,
+		"context", context,
+	)
+	observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", partitionID)).Inc()
+	m.owner.OnStaleToken(partitionID)
 }
 
 // logMisfireDecision logs a structured misfire decision per CONTEXT.md requirement.

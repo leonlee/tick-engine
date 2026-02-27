@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"sync/atomic"
@@ -1017,8 +1018,8 @@ func TestMaterializer_StaleFencingTokenSkipsGracefully(t *testing.T) {
 
 	occWriter := &mockOccurrenceWriter{
 		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
-			// Simulate stale fencing token rejection from repository.
-			return false, partition.ErrStaleFencingToken
+			// Simulate stale fencing token rejection with current DB token.
+			return false, &repository.StaleFencingTokenError{CurrentToken: 99}
 		},
 	}
 
@@ -1057,6 +1058,23 @@ func TestMaterializer_StaleFencingTokenSkipsGracefully(t *testing.T) {
 	}
 	if !staleTokenNotified {
 		t.Error("expected OnStaleToken to be called on partition owner")
+	}
+}
+
+func TestMaterializer_StaleFencingTokenCurrentTokenExtracted(t *testing.T) {
+	// Verify that errors.Is still works with the typed error and errors.As extracts current token.
+	staleErr := &repository.StaleFencingTokenError{CurrentToken: 42}
+
+	if !errors.Is(staleErr, partition.ErrStaleFencingToken) {
+		t.Error("expected StaleFencingTokenError to unwrap to partition.ErrStaleFencingToken")
+	}
+
+	var extracted *repository.StaleFencingTokenError
+	if !errors.As(staleErr, &extracted) {
+		t.Fatal("expected errors.As to extract StaleFencingTokenError")
+	}
+	if extracted.CurrentToken != 42 {
+		t.Errorf("expected CurrentToken=42, got %d", extracted.CurrentToken)
 	}
 }
 

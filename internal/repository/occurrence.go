@@ -14,6 +14,20 @@ import (
 	"github.com/tickengine/tick-engine/internal/partition"
 )
 
+// StaleFencingTokenError wraps partition.ErrStaleFencingToken with the current
+// DB fencing token value for diagnostic logging.
+type StaleFencingTokenError struct {
+	CurrentToken int64
+}
+
+func (e *StaleFencingTokenError) Error() string {
+	return partition.ErrStaleFencingToken.Error()
+}
+
+func (e *StaleFencingTokenError) Unwrap() error {
+	return partition.ErrStaleFencingToken
+}
+
 // DueSchedule pairs a schedule definition with its runtime state for
 // materialization processing. Returned by QueryDueSchedules.
 type DueSchedule struct {
@@ -71,7 +85,18 @@ func (r *pgxOccurrenceRepository) InsertInTx(ctx context.Context, tx pgx.Tx, occ
 		return false, fmt.Errorf("verify fencing token: %w", err)
 	}
 	if !valid {
-		return false, partition.ErrStaleFencingToken
+		// Fetch current DB fencing token for diagnostic logging.
+		var currentToken int64
+		tokenErr := tx.QueryRow(ctx,
+			`SELECT fencing_token FROM partition_leases WHERE partition_id = $1`,
+			occ.PartitionID,
+		).Scan(&currentToken)
+		if tokenErr != nil {
+			// If we can't fetch the current token (e.g., lease row deleted),
+			// fall back to the sentinel error -- the stale detection itself is correct.
+			return false, partition.ErrStaleFencingToken
+		}
+		return false, &StaleFencingTokenError{CurrentToken: currentToken}
 	}
 
 	// Step 2: Insert occurrence with version column.
@@ -156,7 +181,16 @@ func (r *pgxOccurrenceRepository) AdvanceCheckpointInTx(ctx context.Context, tx 
 		return fmt.Errorf("advance checkpoint: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return partition.ErrStaleFencingToken
+		// Fetch current DB fencing token for diagnostic logging.
+		var currentToken int64
+		tokenErr := tx.QueryRow(ctx,
+			`SELECT fencing_token FROM partition_leases WHERE partition_id = $1`,
+			partitionID,
+		).Scan(&currentToken)
+		if tokenErr != nil {
+			return partition.ErrStaleFencingToken
+		}
+		return &StaleFencingTokenError{CurrentToken: currentToken}
 	}
 	return nil
 }
