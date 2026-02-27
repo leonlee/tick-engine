@@ -5,7 +5,7 @@ milestone_name: Tech Debt Cleanup
 status: active
 last_updated: "2026-02-27T00:00:00.000Z"
 progress:
-  total_phases: 0
+  total_phases: 3
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -18,14 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-27)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** v1.2 Tech Debt Cleanup — fix all known tech debt from v1.0/v1.1
+**Current focus:** v1.2 Tech Debt Cleanup -- Phase 14 (Recovery & Fencing Correctness)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2026-02-27 — Milestone v1.2 started
+Phase: 14 of 16 (Recovery & Fencing Correctness) -- first phase of v1.2
+Plan: 0 of ? in current phase (plans TBD)
+Status: Ready to plan
+Last activity: 2026-02-27 -- Roadmap created for v1.2
+
+Progress: [░░░░░░░░░░] 0%
 
 ## Performance Metrics
 
@@ -39,19 +41,10 @@ Last activity: 2026-02-27 — Milestone v1.2 started
 - Average duration: 4.9min
 - Total execution time: 1.76 hours
 
-**By Phase (v1.1):**
-
-| Phase | Plans | Total | Avg/Plan |
-|-------|-------|-------|----------|
-| 6 - Observability Foundation | 3/3 | 12min | 4min |
-| 7 - Two-Tier Time Wheel | 3/3 | 15min | 5min |
-| 8 - WebSocket Dispatch and Control Plane | 3/3 | 11min | 3.7min |
-| 9 - DAG Runtime Resolution | 3/3 | 17min | 5.7min |
-| 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
-| 10 - Backpressure | 2/2 | 17min | 8.5min |
-| 11 - History API | 2/2 | 6min | 3min |
-| 12 - Data Retention | 2/2 | 8min | 4min |
-| 13 - Backpressure & Metrics Wiring | 2/2 | 5min | 2.5min |
+**v1.2 Velocity:**
+- Total plans completed: 0
+- Average duration: --
+- Total execution time: 0 hours
 
 ## Accumulated Context
 
@@ -67,9 +60,11 @@ None.
 
 ### Blockers/Concerns
 
-- Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0)
-- In-process dispatcher bypasses QueueDepthTracker.Dec() (tech debt from v1.1)
-- ExecutorHub field access race between routeHint and readPump goroutines (6 WS tests fail under -race)
+- Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14
+- Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14
+- ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15
+- DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15
+- In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16
 
 ### Quick Tasks Completed
 
@@ -80,5 +75,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: v1.2 milestone initialization
-Next step: Define requirements and create roadmap
+Stopped at: v1.2 roadmap created (3 phases: 14-16)
+Next step: Plan Phase 14 via /gsd:plan-phase 14

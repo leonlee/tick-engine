@@ -42,19 +42,19 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| RECOV-01 | — | Pending |
-| RECOV-02 | — | Pending |
-| RECOV-03 | — | Pending |
-| CONC-01 | — | Pending |
-| CONC-02 | — | Pending |
-| DISP-01 | — | Pending |
-| DISP-02 | — | Pending |
+| RECOV-01 | Phase 14 | Pending |
+| RECOV-02 | Phase 14 | Pending |
+| RECOV-03 | Phase 14 | Pending |
+| CONC-01 | Phase 15 | Pending |
+| CONC-02 | Phase 15 | Pending |
+| DISP-01 | Phase 16 | Pending |
+| DISP-02 | Phase 16 | Pending |
 
 **Coverage:**
 - v1.2 requirements: 7 total
-- Mapped to phases: 0
-- Unmapped: 7 ⚠️
+- Mapped to phases: 7
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-02-27*
-*Last updated: 2026-02-27 after initial definition*
+*Last updated: 2026-02-27 after roadmap creation*
