@@ -54,8 +54,8 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### Retention (RETN)
 
-- [ ] **RETN-01**: Background process deletes completed jobs/runs older than configurable TTL (default 30 days) in batches
-- [ ] **RETN-02**: Dead-letter entries retained 90 days, audit log 365 days, with separate configurable TTLs
+- [x] **RETN-01**: Background process deletes completed jobs/runs older than configurable TTL (default 30 days) in batches
+- [x] **RETN-02**: Dead-letter entries retained 90 days, audit log 365 days, with separate configurable TTLs
 
 ## Future Requirements
 
@@ -130,8 +130,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBSV-04 | Phase 6 | Complete |
 | HIST-01 | Phase 11 | Complete |
 | HIST-02 | Phase 11 | Complete |
-| RETN-01 | Phase 12 | Pending |
-| RETN-02 | Phase 12 | Pending |
+| RETN-01 | Phase 12 | Complete |
+| RETN-02 | Phase 12 | Complete |
 
 **Coverage:**
 - v1.1 requirements: 26 total

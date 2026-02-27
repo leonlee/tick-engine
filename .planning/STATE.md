@@ -8,7 +8,7 @@ progress:
   total_phases: 8
   completed_phases: 7
   total_plans: 19
-  completed_plans: 19
+  completed_plans: 20
 ---
 
 # Project State
@@ -18,16 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 11 - History API
+**Current focus:** Phase 12 - Data Retention
 
 ## Current Position
 
-Phase: 11 of 12 (History API) -- Plan 2/2 Complete (Phase Complete)
-Plan: 2 of 2
-Status: Phase 11 Complete
-Last activity: 2026-02-26 -- Completed 11-02-PLAN.md (History API handler and route registration)
+Phase: 12 of 12 (Data Retention) -- Plan 1/2 Complete
+Plan: 1 of 2
+Status: Executing Phase 12
+Last activity: 2026-02-27 -- Completed 12-01-PLAN.md (Data retention foundation: config, store, migration, metrics)
 
-Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
+Progress: v1.0 [##########] 100% | v1.1 [#########.] ~95%
 
 ## Performance Metrics
 
@@ -52,7 +52,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~90%
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
 | 11 - History API | 2/2 | 6min | 3min |
-| 12 - Data Retention | 0/? | -- | -- |
+| 12 - Data Retention | 1/2 | 4min | 4min |
 
 ## Accumulated Context
 
@@ -119,6 +119,10 @@ v1.1 architectural constraints:
 - [Phase 11]: CursorEnvelope separate type from Envelope -- avoids modifying existing offset-based endpoints
 - [Phase 11]: Status validation against all 11 domain.JobState constants with explicit error listing
 - [Phase 11]: schedule_id required query param on GetJobDetail for partition routing efficiency
+- [Phase 12]: TTL defaults only apply when entire retention section is unconfigured; explicit TTL=0 disables purging
+- [Phase 12]: Batched DELETE uses IN (SELECT ... LIMIT) pattern for bounded memory and lock duration
+- [Phase 12]: Runs purged before jobs to respect FK constraint (runs -> jobs)
+- [Phase 12]: entity_type added to AllowedLabels for retention metrics (bounded: 5 entity types)
 
 ### Pending Todos
 
@@ -137,6 +141,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-02-26
-Stopped at: Completed 11-02-PLAN.md (History API handler and route registration)
-Next step: Phase 11 complete. Execute Phase 12 (Data Retention)
+Last session: 2026-02-27
+Stopped at: Completed 12-01-PLAN.md (Data retention foundation)
+Next step: Execute 12-02-PLAN.md (Reaper lifecycle)

@@ -188,4 +188,4 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12
 | 9.1. Integration & Metrics Polish | v1.1 | 3/3 | Complete | 2026-02-26 |
 | 10. Backpressure | 2/2 | Complete    | 2026-02-26 | - |
 | 11. History API | 2/2 | Complete    | 2026-02-26 | - |
-| 12. Data Retention | v1.1 | 0/? | Not started | - |
+| 12. Data Retention | 1/2 | In Progress|  | - |
