@@ -206,4 +206,4 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12 -> 13
 | 10. Backpressure | 2/2 | Complete    | 2026-02-26 | - |
 | 11. History API | 2/2 | Complete    | 2026-02-26 | - |
 | 12. Data Retention | 2/2 | Complete    | 2026-02-27 | - |
-| 13. Backpressure & Metrics Wiring | v1.1 | 0/1 | Planned | - |
+| 13. Backpressure & Metrics Wiring | 1/2 | In Progress|  | - |

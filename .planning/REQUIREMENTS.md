@@ -31,7 +31,7 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 ### Backpressure (BKPR)
 
 - [ ] **BKPR-01**: Materializer checks per-tenant queue depth before creating jobs and throttles above threshold
-- [ ] **BKPR-02**: Scheduler tracks executor capacity via WebSocket heartbeat acks and suppresses dispatch when full
+- [x] **BKPR-02**: Scheduler tracks executor capacity via WebSocket heartbeat acks and suppresses dispatch when full
 - [ ] **BKPR-03**: Hysteresis-based backpressure with dual thresholds (high/low water) and minimum hold time
 
 ### Control Plane (CTRL)
@@ -44,7 +44,7 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 - [x] **OBSV-01**: Prometheus `/metrics` endpoint exposes due lag, job latency, retry rates, misfire counts, lease churn
 - [x] **OBSV-02**: All hot-path log lines include structured correlation fields (tenant_id, schedule_id, job_id, run_id)
-- [ ] **OBSV-03**: Queue depth and WebSocket connection count exposed as Prometheus gauges
+- [x] **OBSV-03**: Queue depth and WebSocket connection count exposed as Prometheus gauges
 - [x] **OBSV-04**: Label allowlist enforced at metric registration to prevent cardinality explosion
 
 ### History (HIST)
@@ -119,14 +119,14 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DAG-03 | Phase 9 | Complete |
 | DAG-04 | Phase 9 | Complete |
 | BKPR-01 | Phase 13 | Pending |
-| BKPR-02 | Phase 13 | Pending |
+| BKPR-02 | Phase 13 | Complete |
 | BKPR-03 | Phase 13 | Pending |
 | CTRL-01 | Phase 8 | Complete |
 | CTRL-02 | Phase 8 | Complete |
 | CTRL-03 | Phase 8 | Complete |
 | OBSV-01 | Phase 6 | Complete |
 | OBSV-02 | Phase 6 | Complete |
-| OBSV-03 | Phase 13 | Pending |
+| OBSV-03 | Phase 13 | Complete |
 | OBSV-04 | Phase 6 | Complete |
 | HIST-01 | Phase 11 | Complete |
 | HIST-02 | Phase 11 | Complete |

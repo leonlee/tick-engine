@@ -18,16 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-24)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** Phase 12 - Data Retention
+**Current focus:** Phase 13 - Backpressure & Metrics Wiring
 
 ## Current Position
 
-Phase: 12 of 12 (Data Retention) -- Plan 2/2 Complete
-Plan: 2 of 2
-Status: Phase 12 Complete -- v1.1 Milestone Complete
-Last activity: 2026-02-27 -- Completed 12-02-PLAN.md (Reaper lifecycle with lease-based leader election and main.go wiring)
+Phase: 13 (Backpressure & Metrics Wiring) -- Plan 1/2 Complete
+Plan: 1 of 2
+Status: Executing Phase 13
+Last activity: 2026-02-27 -- Completed 13-01-PLAN.md (Server-side tenant_id injection and tracking map cleanup)
 
-Progress: v1.0 [##########] 100% | v1.1 [##########] 100%
+Progress: v1.0 [##########] 100% | v1.1 [##########] 100% | Gap closure [#####-----] 50%
 
 ## Performance Metrics
 
@@ -53,6 +53,7 @@ Progress: v1.0 [##########] 100% | v1.1 [##########] 100%
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
 | 11 - History API | 2/2 | 6min | 3min |
 | 12 - Data Retention | 2/2 | 8min | 4min |
+| 13 - Backpressure & Metrics Wiring | 1/2 | 3min | 3min |
 
 ## Accumulated Context
 
@@ -126,6 +127,9 @@ v1.1 architectural constraints:
 - [Phase 12]: AcquireNamed parameterizes resource_type/resource_id for non-partition singleton coordination
 - [Phase 12]: Reaper shutdown after DAG sweep, before recovery scanner (uses leases, must stop before lease manager)
 - [Phase 12]: No immediate startup purge; ticker fires after first PurgeInterval elapses
+- [Phase 13]: ResultMessage.TenantID uses json:"-" tag -- server-injected, never serialized from executor wire protocol
+- [Phase 13]: hintJobs reverse-lookup map (hintID->jobID) for O(1) cleanup instead of iterating inflight map
+- [Phase 13]: Removed buggy delete(hintTenants, jobID) in handleResult -- was no-op on hintID-keyed map
 
 ### Pending Todos
 
@@ -145,5 +149,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: Completed 12-02-PLAN.md (Reaper lifecycle) -- Phase 12 complete, v1.1 milestone complete
-Next step: All v1.1 phases complete
+Stopped at: Completed 13-01-PLAN.md (Server-side tenant_id injection and tracking map cleanup)
+Next step: Execute 13-02-PLAN.md
