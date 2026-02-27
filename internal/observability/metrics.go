@@ -291,6 +291,14 @@ var (
 		Help: "Maximum job slots per connected executor",
 	}, []string{"executor_id"})
 
+	// Phase 14 metrics: Fencing correctness.
+
+	// FencingStaleWrites counts stale fencing token rejections in the materializer.
+	FencingStaleWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_materializer_fencing_stale_writes_total",
+		Help: "Materializer writes rejected due to stale fencing token",
+	}, []string{"partition_id"})
+
 	// Phase 12 metrics: Data retention.
 
 	// RetentionRowsDeleted counts rows deleted by the retention reaper, labeled by entity type.
@@ -337,5 +345,6 @@ func RegisterMetrics(reg *Registry) {
 		ExecutorMaxSlots,
 		RetentionRowsDeleted,
 		RetentionPurgeDuration,
+		FencingStaleWrites,
 	)
 }

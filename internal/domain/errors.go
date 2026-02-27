@@ -1,6 +1,13 @@
 package domain
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrVersionConflict indicates an optimistic concurrency control failure.
+// The row's current version does not match the expected version.
+var ErrVersionConflict = errors.New("version conflict")
 
 // ErrInvalidTransition is returned when a state transition is not allowed
 // by the entity's transition table.
