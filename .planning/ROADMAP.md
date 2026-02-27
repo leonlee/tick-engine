@@ -119,6 +119,6 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 11. History API | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 12. Data Retention | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
-| 14. Recovery & Fencing Correctness | v1.2 | 0/2 | Planned | - |
+| 14. Recovery & Fencing Correctness | 1/2 | In Progress|  | - |
 | 15. Concurrency & Shutdown Safety | v1.2 | 0/? | Not started | - |
 | 16. Dispatch Unification | v1.2 | 0/? | Not started | - |

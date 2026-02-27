@@ -7,8 +7,8 @@ last_updated: "2026-02-27T00:00:00.000Z"
 progress:
   total_phases: 3
   completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
+  total_plans: 2
+  completed_plans: 1
 ---
 
 # Project State
@@ -23,11 +23,11 @@ See: .planning/PROJECT.md (updated 2026-02-27)
 ## Current Position
 
 Phase: 14 of 16 (Recovery & Fencing Correctness) -- first phase of v1.2
-Plan: 0 of ? in current phase (plans TBD)
-Status: Ready to plan
-Last activity: 2026-02-27 -- Roadmap created for v1.2
+Plan: 1 of 2 in current phase
+Status: Executing phase 14
+Last activity: 2026-02-27 -- Completed 14-01 (Recovery RetryConfig propagation)
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
@@ -42,9 +42,13 @@ Progress: [░░░░░░░░░░] 0%
 - Total execution time: 1.76 hours
 
 **v1.2 Velocity:**
-- Total plans completed: 0
-- Average duration: --
-- Total execution time: 0 hours
+- Total plans completed: 1
+- Average duration: 3min
+- Total execution time: 0.05 hours
+
+| Phase | Plan | Duration | Tasks | Files |
+|-------|------|----------|-------|-------|
+| 14 | 01 | 3min | 2 | 3 |
 
 ## Accumulated Context
 
@@ -54,13 +58,16 @@ Decisions are logged in PROJECT.md Key Decisions table.
 v1.0 decisions archived -- see milestones/v1.0-ROADMAP.md for full history.
 v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
 
+- (14-01) RetryConfigLoader uses (json.RawMessage, bool, error) triple for found/not-found/error distinction
+- (14-01) Recovery fallback to nil RetryConfig (system default) on both missing schedule and loader error preserves at-least-once
+
 ### Pending Todos
 
 None.
 
 ### Blockers/Concerns
 
-- Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14
+- ~~Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-01
 - Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14
 - ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15
 - DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15
@@ -75,5 +82,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: v1.2 roadmap created (3 phases: 14-16)
-Next step: Plan Phase 14 via /gsd:plan-phase 14
+Stopped at: Completed 14-01-PLAN.md (Recovery RetryConfig propagation)
+Next step: Execute 14-02-PLAN.md (Materializer SQL-level fencing + occurrences version column)
