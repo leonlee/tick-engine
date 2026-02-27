@@ -40,6 +40,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - [x] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation (completed 2026-02-26)
 - [x] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range (completed 2026-02-26)
 - [x] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods (completed 2026-02-27)
+- [ ] **Phase 13: Backpressure & Metrics Wiring** - Wire backpressure components into main.go production path and fix QueueDepth label mismatch (gap closure from milestone audit)
 
 ## Phase Details
 
@@ -165,10 +166,25 @@ Plans:
 Plans:
 - [ ] 12-01: TBD
 
+### Phase 13: Backpressure & Metrics Wiring
+**Goal**: Wire the fully-implemented backpressure subsystem into the production startup path and fix QueueDepth label mismatch — closing the last 4 audit gaps
+**Depends on**: Phase 10 (backpressure components), Phase 6 (metrics)
+**Requirements**: BKPR-01, BKPR-02, BKPR-03, OBSV-03
+**Gap Closure:** Closes all gaps from v1.1 milestone audit
+**Success Criteria** (what must be TRUE):
+  1. `NewQueueDepthTracker()` and `NewBackpressureMonitor()` are instantiated in main.go and passed to `NewMaterializer()`
+  2. Materializer's `ShouldSuppress` path is active in production (bpChecker is non-nil)
+  3. Executor capacity data from HintAck messages reaches the BackpressureMonitor for suppression decisions
+  4. WS result handler decrements `QueueDepth` with the correct tenant_id label (not empty string)
+**Plans**: TBD
+
+Plans:
+- [ ] 13-01: TBD
+
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12
+Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12 -> 13
 (Decimal phases, if inserted, execute between their surrounding integers.)
 
 | Phase | Milestone | Plans Complete | Status | Completed |
@@ -189,3 +205,4 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12
 | 10. Backpressure | 2/2 | Complete    | 2026-02-26 | - |
 | 11. History API | 2/2 | Complete    | 2026-02-26 | - |
 | 12. Data Retention | 2/2 | Complete    | 2026-02-27 | - |
+| 13. Backpressure & Metrics Wiring | v1.1 | 0/1 | Planned | - |
