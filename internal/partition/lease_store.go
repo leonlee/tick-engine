@@ -73,6 +73,38 @@ func (s *LeaseStore) Acquire(ctx context.Context, partitionID int, holderID stri
 	return fencingToken, nil
 }
 
+// AcquireNamed atomically acquires a named resource lease via CAS.
+// Unlike Acquire (which hardcodes resource_type='partition'), this accepts
+// arbitrary resource_type and resource_id for non-partition leases (e.g., "reaper").
+// Returns the fencing token on success or ErrLeaseHeldByOther if held by another node.
+func (s *LeaseStore) AcquireNamed(ctx context.Context, resourceType, resourceID, holderID string, ttl time.Duration) (int64, error) {
+	leaseID := domain.NewID().String()
+
+	var fencingToken int64
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO leases (lease_id, resource_type, resource_id, holder, state, fencing_token, expires_at, renewed_at)
+		VALUES ($1, $2, $3, $4, 'acquired', 1, NOW() + $5::interval, NOW())
+		ON CONFLICT (resource_type, resource_id) DO UPDATE
+		SET holder = EXCLUDED.holder,
+		    state = 'acquired',
+		    fencing_token = leases.fencing_token + 1,
+		    expires_at = NOW() + $5::interval,
+		    renewed_at = NOW(),
+		    updated_at = NOW()
+		WHERE leases.expires_at < NOW()
+		   OR leases.holder = EXCLUDED.holder
+		RETURNING fencing_token
+	`, leaseID, resourceType, resourceID, holderID, formatInterval(ttl)).Scan(&fencingToken)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrLeaseHeldByOther
+		}
+		return 0, fmt.Errorf("acquire named lease %s/%s: %w", resourceType, resourceID, err)
+	}
+	return fencingToken, nil
+}
+
 // RenewAll extends all non-expired leases owned by holderID in a single query.
 // Returns the set of successfully renewed partitions. Expired leases are silently
 // dropped from the result.

@@ -262,6 +262,57 @@ func TestRelease_WrongHolder(t *testing.T) {
 	}
 }
 
+func TestAcquireNamed_NewResource(t *testing.T) {
+	pool := testLeasePool(t)
+	store := NewLeaseStore(pool)
+	ctx := context.Background()
+
+	token, err := store.AcquireNamed(ctx, "reaper", "data-retention", "node-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("AcquireNamed() unexpected error: %v", err)
+	}
+	if token < 1 {
+		t.Errorf("AcquireNamed() fencing token = %d, want >= 1", token)
+	}
+}
+
+func TestAcquireNamed_ReAcquireSameHolder(t *testing.T) {
+	pool := testLeasePool(t)
+	store := NewLeaseStore(pool)
+	ctx := context.Background()
+
+	token1, err := store.AcquireNamed(ctx, "reaper", "data-retention", "node-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("first AcquireNamed() error: %v", err)
+	}
+
+	token2, err := store.AcquireNamed(ctx, "reaper", "data-retention", "node-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("second AcquireNamed() error: %v", err)
+	}
+	if token2 <= token1 {
+		t.Errorf("re-acquire fencing token = %d, want > %d (monotonic increment)", token2, token1)
+	}
+}
+
+func TestAcquireNamed_RejectHeldByOther(t *testing.T) {
+	pool := testLeasePool(t)
+	store := NewLeaseStore(pool)
+	ctx := context.Background()
+
+	// node-1 acquires.
+	_, err := store.AcquireNamed(ctx, "reaper", "data-retention", "node-1", 30*time.Second)
+	if err != nil {
+		t.Fatalf("node-1 AcquireNamed() error: %v", err)
+	}
+
+	// node-2 tries to acquire the same resource.
+	_, err = store.AcquireNamed(ctx, "reaper", "data-retention", "node-2", 30*time.Second)
+	if err != ErrLeaseHeldByOther {
+		t.Errorf("node-2 AcquireNamed() error = %v, want ErrLeaseHeldByOther", err)
+	}
+}
+
 func TestReleaseAll_GracefulShutdown(t *testing.T) {
 	pool := testLeasePool(t)
 	store := NewLeaseStore(pool)
