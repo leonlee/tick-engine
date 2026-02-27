@@ -72,6 +72,7 @@ type ResultMessage struct {
 	Error      *string `json:"error,omitempty"`
 	ResultCode *string `json:"result_code,omitempty"`
 	DurationMs int64   `json:"duration_ms"`
+	TenantID   string  `json:"-"` // Server-injected; not serialized from executor
 }
 
 // ControlCommand is pushed from scheduler to executors for operational control.

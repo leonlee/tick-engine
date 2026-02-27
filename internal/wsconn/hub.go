@@ -60,6 +60,8 @@ type ExecutorHub struct {
 	unregister   chan *ExecutorConn
 	inflight     map[string]map[string]time.Time    // executorID -> {hintID -> sentAt}
 	hintTenants  map[string]string                   // hintID -> tenantID (for ack metric labeling)
+	jobTenants   map[string]string                   // jobID -> tenantID (for result tenant_id injection)
+	hintJobs     map[string]string                   // hintID -> jobID (reverse lookup for cleanup)
 	grace        map[string]*graceState             // executorID -> grace period tracker
 	graceExp     chan string                         // executor IDs whose grace period expired
 
@@ -90,6 +92,8 @@ func NewExecutorHub(cfg HubConfig, auth TokenValidator, resultHandler ResultHand
 		unregister:    make(chan *ExecutorConn, 16),
 		inflight:      make(map[string]map[string]time.Time),
 		hintTenants:   make(map[string]string),
+		jobTenants:    make(map[string]string),
+		hintJobs:      make(map[string]string),
 		grace:         make(map[string]*graceState),
 		graceExp:      make(chan string, 16),
 		resultHandler: resultHandler,
@@ -124,6 +128,10 @@ func (h *ExecutorHub) Run(ctx context.Context) {
 				gs.timer.Stop()
 				delete(h.grace, id)
 			}
+			// Clear tracking maps on shutdown.
+			h.hintTenants = nil
+			h.jobTenants = nil
+			h.hintJobs = nil
 			return
 		}
 	}
@@ -283,6 +291,16 @@ func (h *ExecutorHub) handleGraceExpiry(executorID string) {
 	}
 	delete(h.grace, executorID)
 	delete(h.inflight, executorID)
+
+	// Clean up tracking maps for abandoned hints to prevent memory leaks.
+	for hintID := range gs.inflight {
+		delete(h.hintTenants, hintID)
+		if jobID, ok := h.hintJobs[hintID]; ok {
+			delete(h.jobTenants, jobID)
+			delete(h.hintJobs, hintID)
+		}
+	}
+
 	observability.GracePeriodExpirations.Inc()
 
 	h.logger.Warn("grace period expired, in-flight hints abandoned",
@@ -366,6 +384,11 @@ func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 			delete(hints, ack.HintID)
 		}
 		delete(h.hintTenants, ack.HintID)
+		// Clean up jobTenants via hintJobs reverse lookup.
+		if jobID, ok := h.hintJobs[ack.HintID]; ok {
+			delete(h.jobTenants, jobID)
+			delete(h.hintJobs, ack.HintID)
+		}
 		conn.inflight--
 		if conn.inflight < 0 {
 			conn.inflight = 0
@@ -393,11 +416,22 @@ func (h *ExecutorHub) handleResult(conn *ExecutorConn, result *ResultMessage) {
 	if hints, ok := h.inflight[conn.executorID]; ok {
 		delete(hints, result.JobID)
 	}
-	delete(h.hintTenants, result.JobID)
 	conn.inflight--
 	if conn.inflight < 0 {
 		conn.inflight = 0
 	}
+
+	// Inject tenant_id from jobTenants tracking map (server-side injection).
+	tenantID := h.jobTenants[result.JobID]
+	result.TenantID = tenantID
+	if tenantID == "" {
+		h.logger.Warn("tenant_id not found for result, tracking map may have been evicted",
+			"job_id", result.JobID,
+		)
+	}
+	// Clean up tracking maps. Note: hintTenants is keyed by hintID (not jobID)
+	// so it is cleaned up in handleHintAck, not here.
+	delete(h.jobTenants, result.JobID)
 
 	h.logger.Info("job result received",
 		"executor_id", conn.executorID,
@@ -405,6 +439,7 @@ func (h *ExecutorHub) handleResult(conn *ExecutorConn, result *ResultMessage) {
 		"schedule_id", result.ScheduleID,
 		"status", result.Status,
 		"duration_ms", result.DurationMs,
+		"tenant_id", result.TenantID,
 	)
 
 	if h.resultHandler != nil {
@@ -451,6 +486,8 @@ func (h *ExecutorHub) DispatchHint(hint *HintMessage) error {
 	}
 	h.inflight[conn.executorID][hint.HintID] = time.Now()
 	h.hintTenants[hint.HintID] = hint.TenantID
+	h.jobTenants[hint.JobID] = hint.TenantID
+	h.hintJobs[hint.HintID] = hint.JobID
 	conn.inflight++
 
 	// Start ack timeout timer.
