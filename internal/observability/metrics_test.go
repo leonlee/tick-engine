@@ -165,6 +165,8 @@ func TestAllDefinedMetricsUseAllowedLabels(t *testing.T) {
 		{"BackpressureDuration", BackpressureDuration},
 		{"ExecutorAvailableSlots", ExecutorAvailableSlots},
 		{"ExecutorMaxSlots", ExecutorMaxSlots},
+		{"RetentionRowsDeleted", RetentionRowsDeleted},
+		{"RetentionPurgeDuration", RetentionPurgeDuration},
 	}
 
 	for _, m := range metrics {

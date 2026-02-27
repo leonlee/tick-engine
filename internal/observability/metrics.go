@@ -33,6 +33,7 @@ var AllowedLabels = map[string]struct{}{
 	"state":        {},
 	"action":       {},
 	"executor_id":  {},
+	"entity_type":  {},
 }
 
 const metricPrefix = "te_"
@@ -289,6 +290,21 @@ var (
 		Name: "te_executor_max_slots",
 		Help: "Maximum job slots per connected executor",
 	}, []string{"executor_id"})
+
+	// Phase 12 metrics: Data retention.
+
+	// RetentionRowsDeleted counts rows deleted by the retention reaper, labeled by entity type.
+	RetentionRowsDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "te_retention_rows_deleted_total",
+		Help: "Total rows deleted by the retention reaper",
+	}, []string{"entity_type"})
+
+	// RetentionPurgeDuration tracks duration of each purge cycle in seconds.
+	RetentionPurgeDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "te_retention_purge_duration_seconds",
+		Help:    "Duration of retention purge cycles",
+		Buckets: []float64{0.1, 0.5, 1, 5, 10, 30, 60, 120, 300},
+	})
 )
 
 // RegisterMetrics registers all metrics with the custom registry.
@@ -319,5 +335,7 @@ func RegisterMetrics(reg *Registry) {
 		BackpressureDuration,
 		ExecutorAvailableSlots,
 		ExecutorMaxSlots,
+		RetentionRowsDeleted,
+		RetentionPurgeDuration,
 	)
 }
