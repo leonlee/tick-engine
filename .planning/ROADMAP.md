@@ -176,10 +176,11 @@ Plans:
   2. Materializer's `ShouldSuppress` path is active in production (bpChecker is non-nil)
   3. Executor capacity data from HintAck messages reaches the BackpressureMonitor for suppression decisions
   4. WS result handler decrements `QueueDepth` with the correct tenant_id label (not empty string)
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 13-01: TBD
+- [ ] 13-01-PLAN.md — Hub tenant_id injection via jobTenants map, ResultMessage TenantID field, grace period cleanup, capacity-aware dispatch
+- [ ] 13-02-PLAN.md — BP env var overrides (TICK_BP_ prefix), kill switch, component instantiation in main.go, wsResultHandler depthTracker wiring
 
 ## Progress
 
