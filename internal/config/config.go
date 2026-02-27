@@ -32,6 +32,19 @@ type Config struct {
 	Control      ControlConfig                  `koanf:"control"`
 	DAG          DAGConfig                      `koanf:"dag"`
 	Backpressure backpressure.BackpressureConfig `koanf:"backpressure"`
+	Retention    RetentionConfig                  `koanf:"retention"`
+}
+
+// RetentionConfig holds data retention purge settings.
+// TTL=0 disables retention for that entity type (no purging).
+type RetentionConfig struct {
+	PurgeInterval      time.Duration `koanf:"purge_interval"`       // Default: 1h
+	BatchSize          int           `koanf:"batch_size"`           // Default: 1000
+	MaxBatchesPerCycle int           `koanf:"max_batches_per_cycle"` // Default: 50
+	BatchSleepMs       int           `koanf:"batch_sleep_ms"`       // Default: 100
+	JobTTL             time.Duration `koanf:"job_ttl"`              // Default: 720h (30 days)
+	DeadLetterTTL      time.Duration `koanf:"dead_letter_ttl"`      // Default: 2160h (90 days)
+	AuditLogTTL        time.Duration `koanf:"audit_log_ttl"`        // Default: 8760h (365 days)
 }
 
 // WheelConfig holds per-partition time wheel settings.
@@ -190,7 +203,7 @@ func Load(path string) (*Config, error) {
 //	TICK_SCHEDULER_BATCH_SIZE -> scheduler.batch_size
 func envCallback(s string) string {
 	key := strings.ToLower(strings.TrimPrefix(s, "TICK_"))
-	for _, prefix := range []string{"backpressure", "dag", "websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
+	for _, prefix := range []string{"retention", "backpressure", "dag", "websocket", "control", "wheel", "ops", "dispatcher", "server", "cluster", "scheduler", "lease", "log", "db"} {
 		if strings.HasPrefix(key, prefix+"_") {
 			return prefix + "." + key[len(prefix)+1:]
 		}
@@ -367,6 +380,29 @@ func (c *Config) applyDefaults() error {
 	}
 	if c.Backpressure.MinHoldTime == 0 {
 		c.Backpressure.MinHoldTime = 10 * time.Second
+	}
+
+	// Retention defaults (TTL=0 means "never delete", which is valid)
+	if c.Retention.PurgeInterval == 0 {
+		c.Retention.PurgeInterval = 1 * time.Hour
+	}
+	if c.Retention.BatchSize == 0 {
+		c.Retention.BatchSize = 1000
+	}
+	if c.Retention.MaxBatchesPerCycle == 0 {
+		c.Retention.MaxBatchesPerCycle = 50
+	}
+	if c.Retention.BatchSleepMs == 0 {
+		c.Retention.BatchSleepMs = 100
+	}
+	if c.Retention.JobTTL == 0 {
+		c.Retention.JobTTL = 720 * time.Hour // 30 days
+	}
+	if c.Retention.DeadLetterTTL == 0 {
+		c.Retention.DeadLetterTTL = 2160 * time.Hour // 90 days
+	}
+	if c.Retention.AuditLogTTL == 0 {
+		c.Retention.AuditLogTTL = 8760 * time.Hour // 365 days
 	}
 
 	// Cluster defaults
