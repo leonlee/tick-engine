@@ -254,9 +254,11 @@ func main() {
 	logger.Info("DAG resolver created and wired to dispatcher")
 
 	// 6.5 Recovery scanner (scans owned partitions for stale/orphaned jobs)
+	retryConfigLoader := repository.NewScheduleRetryConfigLoader(pools.General)
 	recoveryScanner := dispatch.NewRecoveryScanner(
 		jobRepo,
 		dispatcher,
+		retryConfigLoader,
 		cfg.Dispatcher.HeartbeatTimeout,
 		cfg.Dispatcher.RecoveryBatchSize,
 		logger,

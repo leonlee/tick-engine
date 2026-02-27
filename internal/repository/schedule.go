@@ -511,6 +511,35 @@ func marshalLabels(labels map[string]string) (json.RawMessage, error) {
 	return json.RawMessage(data), nil
 }
 
+// ScheduleRetryConfigLoader loads RetryConfig from schedule_definitions.
+// Implements dispatch.RetryConfigLoader.
+type ScheduleRetryConfigLoader struct {
+	pool *pgxpool.Pool
+}
+
+// NewScheduleRetryConfigLoader creates a new ScheduleRetryConfigLoader.
+func NewScheduleRetryConfigLoader(pool *pgxpool.Pool) *ScheduleRetryConfigLoader {
+	return &ScheduleRetryConfigLoader{pool: pool}
+}
+
+// GetRetryConfig loads only the retry_config column for a schedule.
+// Returns (retryConfig, found, error). If the schedule is not found or deleted,
+// returns (nil, false, nil).
+func (l *ScheduleRetryConfigLoader) GetRetryConfig(ctx context.Context, scheduleID string) (json.RawMessage, bool, error) {
+	var retryConfig json.RawMessage
+	err := l.pool.QueryRow(ctx,
+		`SELECT retry_config FROM schedule_definitions WHERE schedule_id = $1 AND deleted_at IS NULL`,
+		scheduleID,
+	).Scan(&retryConfig)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("get retry config: %w", err)
+	}
+	return retryConfig, true, nil
+}
+
 // parseLabels converts a JSONB object to map[string]string.
 func parseLabels(raw json.RawMessage) (map[string]string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
