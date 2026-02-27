@@ -6,7 +6,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -532,4 +534,55 @@ func (c *Config) Validate() error {
 // isPowerOfTwo returns true if n is a positive power of two.
 func isPowerOfTwo(n int) bool {
 	return n > 0 && (n&(n-1)) == 0
+}
+
+// BPEnabled returns whether backpressure is enabled. Reads TICK_BP_ENABLED
+// env var. Default is true. Returns false only when explicitly set to "false" or "0".
+func BPEnabled() bool {
+	v := os.Getenv("TICK_BP_ENABLED")
+	if v == "" {
+		return true
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return true // Invalid value treated as enabled
+	}
+	return b
+}
+
+// ApplyBPEnvOverrides reads TICK_BP_ prefixed environment variables and
+// overrides the given BackpressureConfig values. This provides a shorter
+// operator-friendly prefix alongside the koanf TICK_BACKPRESSURE_* mapping.
+// Invalid values are logged as warnings and silently ignored (falling back
+// to the existing config value). Returns the modified config.
+func ApplyBPEnvOverrides(cfg backpressure.BackpressureConfig, logger *slog.Logger) backpressure.BackpressureConfig {
+	if v := os.Getenv("TICK_BP_HIGH_WATER"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.PerTenantHighWater = n
+		} else if logger != nil {
+			logger.Warn("invalid TICK_BP_HIGH_WATER, using existing value", "value", v)
+		}
+	}
+	if v := os.Getenv("TICK_BP_LOW_WATER"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.PerTenantLowWater = n
+		} else if logger != nil {
+			logger.Warn("invalid TICK_BP_LOW_WATER, using existing value", "value", v)
+		}
+	}
+	if v := os.Getenv("TICK_BP_GLOBAL_CEILING"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.GlobalCeiling = n
+		} else if logger != nil {
+			logger.Warn("invalid TICK_BP_GLOBAL_CEILING, using existing value", "value", v)
+		}
+	}
+	if v := os.Getenv("TICK_BP_HOLD_TIME"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			cfg.MinHoldTime = d
+		} else if logger != nil {
+			logger.Warn("invalid TICK_BP_HOLD_TIME, using existing value", "value", v)
+		}
+	}
+	return cfg
 }
