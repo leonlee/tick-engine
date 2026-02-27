@@ -10,8 +10,8 @@ Requirements for tech debt cleanup. Each maps to roadmap phases.
 ### Recovery & Fencing
 
 - [x] **RECOV-01**: Recovery scanner dispatches jobs with schedule-configured RetryConfig instead of default policy
-- [ ] **RECOV-02**: Materializer uses SQL-level FencedExec (WHERE fencing_token) instead of pre-check fencing
-- [ ] **RECOV-03**: Occurrences table includes version column matching domain model
+- [x] **RECOV-02**: Materializer uses SQL-level FencedExec (WHERE fencing_token) instead of pre-check fencing
+- [x] **RECOV-03**: Occurrences table includes version column matching domain model
 
 ### Concurrency & Shutdown
 
@@ -43,8 +43,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | Requirement | Phase | Status |
 |-------------|-------|--------|
 | RECOV-01 | Phase 14 | Complete |
-| RECOV-02 | Phase 14 | Pending |
-| RECOV-03 | Phase 14 | Pending |
+| RECOV-02 | Phase 14 | Complete |
+| RECOV-03 | Phase 14 | Complete |
 | CONC-01 | Phase 15 | Pending |
 | CONC-02 | Phase 15 | Pending |
 | DISP-01 | Phase 16 | Pending |

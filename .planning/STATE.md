@@ -8,7 +8,7 @@ progress:
   total_phases: 3
   completed_phases: 0
   total_plans: 2
-  completed_plans: 1
+  completed_plans: 2
 ---
 
 # Project State
@@ -23,11 +23,11 @@ See: .planning/PROJECT.md (updated 2026-02-27)
 ## Current Position
 
 Phase: 14 of 16 (Recovery & Fencing Correctness) -- first phase of v1.2
-Plan: 1 of 2 in current phase
-Status: Executing phase 14
-Last activity: 2026-02-27 -- Completed 14-01 (Recovery RetryConfig propagation)
+Plan: 2 of 2 in current phase (PHASE COMPLETE)
+Status: Phase 14 complete
+Last activity: 2026-02-27 -- Completed 14-02 (SQL-level fencing + occurrences version column)
 
-Progress: [█████░░░░░] 50%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -42,13 +42,14 @@ Progress: [█████░░░░░] 50%
 - Total execution time: 1.76 hours
 
 **v1.2 Velocity:**
-- Total plans completed: 1
-- Average duration: 3min
-- Total execution time: 0.05 hours
+- Total plans completed: 2
+- Average duration: 4.5min
+- Total execution time: 0.15 hours
 
 | Phase | Plan | Duration | Tasks | Files |
 |-------|------|----------|-------|-------|
 | 14 | 01 | 3min | 2 | 3 |
+| 14 | 02 | 6min | 2 | 6 |
 
 ## Accumulated Context
 
@@ -60,6 +61,8 @@ v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
 
 - (14-01) RetryConfigLoader uses (json.RawMessage, bool, error) triple for found/not-found/error distinction
 - (14-01) Recovery fallback to nil RetryConfig (system default) on both missing schedule and loader error preserves at-least-once
+- (14-02) Two-step fencing (SELECT EXISTS + INSERT) for occurrence inserts; JOIN-based fencing for UPDATEs
+- (14-02) Stale fencing token handled gracefully at every write site: WARN + metric + OnStaleToken + skip
 
 ### Pending Todos
 
@@ -68,7 +71,7 @@ None.
 ### Blockers/Concerns
 
 - ~~Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-01
-- Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14
+- ~~Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-02
 - ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15
 - DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15
 - In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16
@@ -82,5 +85,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: Completed 14-01-PLAN.md (Recovery RetryConfig propagation)
-Next step: Execute 14-02-PLAN.md (Materializer SQL-level fencing + occurrences version column)
+Stopped at: Completed 14-02-PLAN.md (SQL-level fencing + occurrences version column)
+Next step: Phase 14 complete. Start Phase 15 via /gsd:plan-phase 15

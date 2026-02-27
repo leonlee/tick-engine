@@ -47,7 +47,7 @@ See: milestones/v1.1-ROADMAP.md for full details
 
 **Milestone Goal:** Eliminate all known tech debt from v1.0 and v1.1 -- recovery correctness, concurrency safety, and dispatch unification.
 
-- [ ] **Phase 14: Recovery & Fencing Correctness** - Fix recovery retry policy, materializer fencing, and occurrences schema alignment
+- [x] **Phase 14: Recovery & Fencing Correctness** - Fix recovery retry policy, materializer fencing, and occurrences schema alignment (completed 2026-02-27)
 - [ ] **Phase 15: Concurrency & Shutdown Safety** - Eliminate ExecutorHub data race and ensure clean goroutine shutdown
 - [ ] **Phase 16: Dispatch Unification** - Wire QueueDepth tracking for in-process path and unify dispatch abstraction
 
@@ -119,6 +119,6 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 11. History API | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 12. Data Retention | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
-| 14. Recovery & Fencing Correctness | 1/2 | In Progress|  | - |
+| 14. Recovery & Fencing Correctness | 2/2 | Complete   | 2026-02-27 | - |
 | 15. Concurrency & Shutdown Safety | v1.2 | 0/? | Not started | - |
 | 16. Dispatch Unification | v1.2 | 0/? | Not started | - |
