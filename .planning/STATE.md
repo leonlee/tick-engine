@@ -1,14 +1,14 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.1
-milestone_name: Runtime Engine
-status: complete
-last_updated: "2026-02-27T07:12:57.749Z"
+milestone: v1.2
+milestone_name: Tech Debt Cleanup
+status: active
+last_updated: "2026-02-27T00:00:00.000Z"
 progress:
-  total_phases: 9
-  completed_phases: 9
-  total_plans: 23
-  completed_plans: 23
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
 ---
 
 # Project State
@@ -18,14 +18,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-27)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** v1.1 milestone complete — planning next milestone
+**Current focus:** v1.2 Tech Debt Cleanup — fix all known tech debt from v1.0/v1.1
 
 ## Current Position
 
-Milestone: v1.1 Runtime Engine — SHIPPED 2026-02-27
-Status: Complete (26/26 requirements, 9/9 phases, 23/23 plans)
-
-Progress: v1.0 [##########] 100% | v1.1 [##########] 100%
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-02-27 — Milestone v1.2 started
 
 ## Performance Metrics
 
@@ -80,5 +80,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: v1.1 milestone completion
-Next step: `/gsd:new-milestone` for next version
+Stopped at: v1.2 milestone initialization
+Next step: Define requirements and create roadmap

@@ -38,7 +38,13 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 
 ### Active
 
-(None — next milestone requirements TBD via `/gsd:new-milestone`)
+- [ ] Recovery path carries schedule-configured retry policy (not default)
+- [ ] Occurrences table has version column matching domain model
+- [ ] Materializer uses SQL-level FencedExec instead of pre-check fencing
+- [ ] In-process dispatcher decrements QueueDepthTracker on completion
+- [ ] ExecutorHub field access is race-free (all WS tests pass under -race)
+- [ ] DAG sweep/reaper goroutines join cleanly on shutdown via wg.Wait()
+- [ ] In-process and WebSocket dispatch paths share unified abstraction
 
 ### Out of Scope
 
@@ -109,4 +115,4 @@ Key observations from v1.1:
 | Passive rebalancing (TTL expiry) | Avoid explicit release calls, simpler shutdown | ✓ Good — natural partition handoff |
 
 ---
-*Last updated: 2026-02-27 after v1.1 milestone*
+*Last updated: 2026-02-27 after v1.2 milestone start*
