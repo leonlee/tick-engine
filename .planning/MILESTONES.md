@@ -28,3 +28,33 @@
 
 ---
 
+
+## v1.1 Runtime Engine (Shipped: 2026-02-27)
+
+**Delivered:** Full runtime engine with time wheel dispatch, WebSocket executor connections, DAG dependency resolution, backpressure handling, operator control plane, history API, and data retention — all built on the v1.0 scheduling foundation.
+
+**Phases completed:** 9 phases, 23 plans
+**Timeline:** 3 days (2026-02-25 to 2026-02-27), 1.76 hours execution time
+**Codebase:** 31,953 LOC Go (+14,153 from v1.0), 181 files changed, 99 commits
+**Requirements:** 26/26 v1.1 requirements satisfied
+
+**Key accomplishments:**
+1. Prometheus observability foundation with custom registry, label allowlist enforcement, structured correlation logging, and /metrics endpoint
+2. Two-tier time wheel with per-partition memory wheel (1s tick, 60-slot circular buffer) and DB minute-bucket promotion with configurable lookahead
+3. WebSocket dispatch with persistent executor connections, push-hint/pull-claim pattern, result reporting, and automatic reconnection
+4. DAG runtime resolution with all/any/threshold gate evaluation, failure cascading, timeout sweep, and force-resolve control command
+5. Hysteresis-based backpressure with per-tenant queue depth throttling, executor capacity tracking, and global ceiling protection
+6. History API with cursor-based pagination, data retention with TTL-based cleanup, and operator control plane (pause/resume/drain)
+
+**Known Tech Debt:**
+- In-process dispatcher bypasses QueueDepthTracker.Dec() — BP monitor counter may stay inflated for in-process completions (Prometheus gauge correct)
+- ExecutorHub field access race between routeHint and readPump goroutines (6 WS tests fail under -race)
+- Control command store is in-memory only — not persisted across restarts (intentional)
+- DAG sweep/reaper goroutines lack explicit wg.Wait() join points in shutdown
+- Recovery path uses default retry policy (carried from v1.0)
+
+**Git range:** 4d45ac8..7dab2fc
+**Archive:** milestones/v1.1-ROADMAP.md, milestones/v1.1-REQUIREMENTS.md, milestones/v1.1-MILESTONE-AUDIT.md
+
+---
+
