@@ -14,6 +14,7 @@ HOT_PATH_FILES=(
     "internal/dag/resolver.go"
     "internal/dag/sweep.go"
     "internal/control/service.go"
+    "internal/retention/reaper.go"
 )
 
 # Hub has special exemption -- uses single-goroutine pattern with manual fields.

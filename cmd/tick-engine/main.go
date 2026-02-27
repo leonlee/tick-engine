@@ -22,6 +22,7 @@ import (
 	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/partition"
 	"github.com/tickengine/tick-engine/internal/repository"
+	"github.com/tickengine/tick-engine/internal/retention"
 	"github.com/tickengine/tick-engine/internal/scheduler"
 	"github.com/tickengine/tick-engine/internal/service"
 	"github.com/tickengine/tick-engine/internal/storage/postgres"
@@ -349,6 +350,29 @@ func main() {
 		"timeout_default", cfg.DAG.DepTimeoutDefault,
 	)
 
+	// 6.9 Data retention reaper
+	reaperStore := retention.NewPgReaperStore(pools.General)
+	reaper := retention.NewReaper(retention.ReaperConfig{
+		PurgeInterval:      cfg.Retention.PurgeInterval,
+		BatchSize:          cfg.Retention.BatchSize,
+		MaxBatchesPerCycle: cfg.Retention.MaxBatchesPerCycle,
+		BatchSleepMs:       cfg.Retention.BatchSleepMs,
+		JobTTL:             cfg.Retention.JobTTL,
+		DeadLetterTTL:      cfg.Retention.DeadLetterTTL,
+		AuditLogTTL:        cfg.Retention.AuditLogTTL,
+		NodeID:             cfg.Cluster.NodeID,
+		LeaseTTL:           cfg.Lease.TTL,
+	}, reaperStore, leaseStore, logger)
+
+	reaperCtx, cancelReaper := context.WithCancel(ctx)
+	go reaper.Run(reaperCtx)
+	logger.Info("retention reaper started",
+		"purge_interval", cfg.Retention.PurgeInterval,
+		"job_ttl", cfg.Retention.JobTTL,
+		"dead_letter_ttl", cfg.Retention.DeadLetterTTL,
+		"audit_log_ttl", cfg.Retention.AuditLogTTL,
+	)
+
 	// 7. API dependencies + router (general pool for repositories)
 	ready := &atomic.Bool{}
 	deps := api.NewDependencies(pools.General, cfg.DB.AppPartitionCount)
@@ -487,6 +511,10 @@ func main() {
 	// Stop DAG timeout sweep (after dispatcher so it can process final cascades).
 	cancelSweep()
 	logger.Info("DAG timeout sweep stopped")
+
+	// Stop retention reaper (after dispatcher, before lease manager).
+	cancelReaper()
+	logger.Info("retention reaper stopped")
 
 	// Stop Recovery Scanner.
 	cancelRecovery()
