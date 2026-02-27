@@ -781,3 +781,207 @@ func TestRouteHint_DoesNotSkipZeroCapacityTime(t *testing.T) {
 		t.Errorf("expected exec-zero-unit, got %q", got.executorID)
 	}
 }
+
+// --- Tenant ID Injection Tests ---
+
+// TestHubResultTenantIDInjection verifies that handleResult injects the correct
+// TenantID from the jobTenants tracking map into the ResultMessage before
+// passing it to the ResultHandler.
+func TestHubResultTenantIDInjection(t *testing.T) {
+	var mu sync.Mutex
+	var captured *ResultMessage
+	handler := resultHandlerFunc(func(ctx context.Context, result *ResultMessage) error {
+		mu.Lock()
+		defer mu.Unlock()
+		// Copy the result so we capture the state at call time.
+		r := *result
+		captured = &r
+		return nil
+	})
+
+	hub := NewExecutorHub(testHubConfig(), nil, handler, slog.Default())
+	hub.ctx = context.Background()
+
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-tid-1",
+		maxConc:    10,
+		inflight:   1,
+	}
+
+	// Simulate what DispatchHint populates in the tracking maps.
+	hub.inflight["exec-tid-1"] = map[string]time.Time{"hint-tid-1": time.Now()}
+	hub.hintTenants["hint-tid-1"] = "tenant-abc"
+	hub.jobTenants["job-tid-1"] = "tenant-abc"
+	hub.hintJobs["hint-tid-1"] = "job-tid-1"
+
+	result := &ResultMessage{
+		JobID:      "job-tid-1",
+		ScheduleID: "sched-tid-1",
+		Status:     "succeeded",
+		DurationMs: 100,
+	}
+
+	hub.handleResult(conn, result)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if captured == nil {
+		t.Fatal("expected result handler to be called")
+	}
+	if captured.TenantID != "tenant-abc" {
+		t.Errorf("TenantID = %q, want %q", captured.TenantID, "tenant-abc")
+	}
+	// Verify jobTenants cleaned up.
+	if _, ok := hub.jobTenants["job-tid-1"]; ok {
+		t.Error("expected jobTenants entry to be cleaned up after handleResult")
+	}
+}
+
+// TestHubResultTenantIDMissing verifies that when a result arrives for a jobID
+// not in the jobTenants map, the handler is still called (with empty TenantID)
+// and no panic occurs.
+func TestHubResultTenantIDMissing(t *testing.T) {
+	var mu sync.Mutex
+	var captured *ResultMessage
+	handler := resultHandlerFunc(func(ctx context.Context, result *ResultMessage) error {
+		mu.Lock()
+		defer mu.Unlock()
+		r := *result
+		captured = &r
+		return nil
+	})
+
+	hub := NewExecutorHub(testHubConfig(), nil, handler, slog.Default())
+	hub.ctx = context.Background()
+
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-tid-miss",
+		maxConc:    10,
+		inflight:   1,
+	}
+
+	// No jobTenants entry for this jobID -- simulates evicted/missing tracking.
+	result := &ResultMessage{
+		JobID:      "job-unknown-1",
+		ScheduleID: "sched-unknown-1",
+		Status:     "failed",
+		DurationMs: 50,
+	}
+
+	hub.handleResult(conn, result)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if captured == nil {
+		t.Fatal("expected result handler to be called even with missing tenant_id")
+	}
+	if captured.TenantID != "" {
+		t.Errorf("TenantID = %q, want empty string for unknown job", captured.TenantID)
+	}
+}
+
+// TestHubGraceExpiryCleansMaps verifies that handleGraceExpiry cleans up all
+// three tracking maps (hintTenants, jobTenants, hintJobs) for abandoned hints.
+func TestHubGraceExpiryCleansMaps(t *testing.T) {
+	hub := NewExecutorHub(testHubConfig(), nil, nil, slog.Default())
+
+	// Simulate an executor with two in-flight hints that disconnected.
+	hub.inflight["exec-grace-clean"] = map[string]time.Time{
+		"hint-gc-1": time.Now(),
+		"hint-gc-2": time.Now(),
+	}
+	hub.hintTenants["hint-gc-1"] = "tenant-g1"
+	hub.hintTenants["hint-gc-2"] = "tenant-g2"
+	hub.jobTenants["job-gc-1"] = "tenant-g1"
+	hub.jobTenants["job-gc-2"] = "tenant-g2"
+	hub.hintJobs["hint-gc-1"] = "job-gc-1"
+	hub.hintJobs["hint-gc-2"] = "job-gc-2"
+
+	// Set up the grace state as handleUnregister would.
+	hub.grace["exec-grace-clean"] = &graceState{
+		inflight: map[string]time.Time{
+			"hint-gc-1": time.Now(),
+			"hint-gc-2": time.Now(),
+		},
+		timer:    time.NewTimer(time.Hour), // We'll call handleGraceExpiry directly.
+		expireCh: hub.graceExp,
+	}
+
+	hub.handleGraceExpiry("exec-grace-clean")
+
+	// Verify all tracking maps are cleaned up.
+	if _, ok := hub.hintTenants["hint-gc-1"]; ok {
+		t.Error("hintTenants[hint-gc-1] should be cleaned up")
+	}
+	if _, ok := hub.hintTenants["hint-gc-2"]; ok {
+		t.Error("hintTenants[hint-gc-2] should be cleaned up")
+	}
+	if _, ok := hub.jobTenants["job-gc-1"]; ok {
+		t.Error("jobTenants[job-gc-1] should be cleaned up")
+	}
+	if _, ok := hub.jobTenants["job-gc-2"]; ok {
+		t.Error("jobTenants[job-gc-2] should be cleaned up")
+	}
+	if _, ok := hub.hintJobs["hint-gc-1"]; ok {
+		t.Error("hintJobs[hint-gc-1] should be cleaned up")
+	}
+	if _, ok := hub.hintJobs["hint-gc-2"]; ok {
+		t.Error("hintJobs[hint-gc-2] should be cleaned up")
+	}
+	// Verify grace and inflight are also cleaned up.
+	if _, ok := hub.grace["exec-grace-clean"]; ok {
+		t.Error("grace state should be cleaned up")
+	}
+	if _, ok := hub.inflight["exec-grace-clean"]; ok {
+		t.Error("inflight should be cleaned up")
+	}
+}
+
+// TestHubHintAckRejectedCleansMaps verifies that a rejected hint ack cleans up
+// all three tracking maps (hintTenants, jobTenants, hintJobs).
+func TestHubHintAckRejectedCleansMaps(t *testing.T) {
+	hub := NewExecutorHub(testHubConfig(), nil, nil, slog.Default())
+
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-rej-clean",
+		maxConc:    10,
+		inflight:   1,
+	}
+
+	// Simulate dispatched hint tracking.
+	hub.inflight["exec-rej-clean"] = map[string]time.Time{"hint-rej-1": time.Now()}
+	hub.hintTenants["hint-rej-1"] = "tenant-r1"
+	hub.jobTenants["job-rej-1"] = "tenant-r1"
+	hub.hintJobs["hint-rej-1"] = "job-rej-1"
+
+	ack := &HintAckMessage{
+		HintID: "hint-rej-1",
+		Status: "rejected",
+	}
+
+	hub.handleHintAck(conn, ack)
+
+	// Verify all tracking maps are cleaned up.
+	if _, ok := hub.hintTenants["hint-rej-1"]; ok {
+		t.Error("hintTenants[hint-rej-1] should be cleaned up after rejected ack")
+	}
+	if _, ok := hub.jobTenants["job-rej-1"]; ok {
+		t.Error("jobTenants[job-rej-1] should be cleaned up after rejected ack")
+	}
+	if _, ok := hub.hintJobs["hint-rej-1"]; ok {
+		t.Error("hintJobs[hint-rej-1] should be cleaned up after rejected ack")
+	}
+	// Verify inflight is also cleaned up.
+	if hints, ok := hub.inflight["exec-rej-clean"]; ok {
+		if _, hintOK := hints["hint-rej-1"]; hintOK {
+			t.Error("inflight hint should be removed after rejected ack")
+		}
+	}
+	// Verify conn.inflight decremented.
+	if conn.inflight != 0 {
+		t.Errorf("conn.inflight = %d, want 0", conn.inflight)
+	}
+}
