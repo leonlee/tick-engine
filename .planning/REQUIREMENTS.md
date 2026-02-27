@@ -30,9 +30,9 @@ Requirements for the Runtime Engine milestone. Each maps to roadmap phases.
 
 ### Backpressure (BKPR)
 
-- [ ] **BKPR-01**: Materializer checks per-tenant queue depth before creating jobs and throttles above threshold
+- [x] **BKPR-01**: Materializer checks per-tenant queue depth before creating jobs and throttles above threshold
 - [x] **BKPR-02**: Scheduler tracks executor capacity via WebSocket heartbeat acks and suppresses dispatch when full
-- [ ] **BKPR-03**: Hysteresis-based backpressure with dual thresholds (high/low water) and minimum hold time
+- [x] **BKPR-03**: Hysteresis-based backpressure with dual thresholds (high/low water) and minimum hold time
 
 ### Control Plane (CTRL)
 
@@ -118,9 +118,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | DAG-02 | Phase 9 | Complete |
 | DAG-03 | Phase 9 | Complete |
 | DAG-04 | Phase 9 | Complete |
-| BKPR-01 | Phase 13 | Pending |
+| BKPR-01 | Phase 13 | Complete |
 | BKPR-02 | Phase 13 | Complete |
-| BKPR-03 | Phase 13 | Pending |
+| BKPR-03 | Phase 13 | Complete |
 | CTRL-01 | Phase 8 | Complete |
 | CTRL-02 | Phase 8 | Complete |
 | CTRL-03 | Phase 8 | Complete |

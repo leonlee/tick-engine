@@ -40,7 +40,7 @@ See: milestones/v1.0-ROADMAP.md for full details
 - [x] **Phase 10: Backpressure** - Materializer queue-depth throttling, executor capacity tracking, and hysteresis-based backpressure with tenant isolation (completed 2026-02-26)
 - [x] **Phase 11: History API** - Job and run history querying with filtering by tenant, schedule, status, and time range (completed 2026-02-26)
 - [x] **Phase 12: Data Retention** - TTL-based cleanup for completed jobs/runs, dead-letter entries, and audit log with configurable per-table retention periods (completed 2026-02-27)
-- [ ] **Phase 13: Backpressure & Metrics Wiring** - Wire backpressure components into main.go production path and fix QueueDepth label mismatch (gap closure from milestone audit)
+- [x] **Phase 13: Backpressure & Metrics Wiring** - Wire backpressure components into main.go production path and fix QueueDepth label mismatch (gap closure from milestone audit) (completed 2026-02-27)
 
 ## Phase Details
 
@@ -206,4 +206,4 @@ Phases execute in numeric order: 6 -> 7 -> 8 -> 9 -> 9.1 -> 10 -> 11 -> 12 -> 13
 | 10. Backpressure | 2/2 | Complete    | 2026-02-26 | - |
 | 11. History API | 2/2 | Complete    | 2026-02-26 | - |
 | 12. Data Retention | 2/2 | Complete    | 2026-02-27 | - |
-| 13. Backpressure & Metrics Wiring | 1/2 | In Progress|  | - |
+| 13. Backpressure & Metrics Wiring | 2/2 | Complete   | 2026-02-27 | - |

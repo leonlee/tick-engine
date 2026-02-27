@@ -22,12 +22,12 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 13 (Backpressure & Metrics Wiring) -- Plan 1/2 Complete
-Plan: 1 of 2
-Status: Executing Phase 13
-Last activity: 2026-02-27 -- Completed 13-01-PLAN.md (Server-side tenant_id injection and tracking map cleanup)
+Phase: 13 (Backpressure & Metrics Wiring) -- Plan 2/2 Complete
+Plan: 2 of 2
+Status: Phase 13 Complete
+Last activity: 2026-02-27 -- Completed 13-02-PLAN.md (Production BP wiring, env overrides, QueueDepth bug fix)
 
-Progress: v1.0 [##########] 100% | v1.1 [##########] 100% | Gap closure [#####-----] 50%
+Progress: v1.0 [##########] 100% | v1.1 [##########] 100% | Gap closure [######----] 60%
 
 ## Performance Metrics
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [##########] 100% | Gap closure [#####--
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 20
-- Average duration: 5.0min
-- Total execution time: 1.73 hours
+- Total plans completed: 21
+- Average duration: 4.9min
+- Total execution time: 1.76 hours
 
 **By Phase (v1.1):**
 
@@ -53,7 +53,7 @@ Progress: v1.0 [##########] 100% | v1.1 [##########] 100% | Gap closure [#####--
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
 | 11 - History API | 2/2 | 6min | 3min |
 | 12 - Data Retention | 2/2 | 8min | 4min |
-| 13 - Backpressure & Metrics Wiring | 1/2 | 3min | 3min |
+| 13 - Backpressure & Metrics Wiring | 2/2 | 5min | 2.5min |
 
 ## Accumulated Context
 
@@ -130,6 +130,9 @@ v1.1 architectural constraints:
 - [Phase 13]: ResultMessage.TenantID uses json:"-" tag -- server-injected, never serialized from executor wire protocol
 - [Phase 13]: hintJobs reverse-lookup map (hintID->jobID) for O(1) cleanup instead of iterating inflight map
 - [Phase 13]: Removed buggy delete(hintTenants, jobID) in handleResult -- was no-op on hintID-keyed map
+- [Phase 13]: BP components created after metrics registry, before pools (minimal dependency surface)
+- [Phase 13]: nil TenantConfigResolver for BackpressureMonitor -- no per-tenant overrides in v1.1
+- [Phase 13]: completionHook.OnJobCompleted receives result.TenantID (was empty string)
 
 ### Pending Todos
 
@@ -149,5 +152,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: Completed 13-01-PLAN.md (Server-side tenant_id injection and tracking map cleanup)
-Next step: Execute 13-02-PLAN.md
+Stopped at: Completed 13-02-PLAN.md (Production BP wiring, env overrides, QueueDepth bug fix)
+Next step: Phase 13 complete. Next gap closure phase or milestone wrap-up.
