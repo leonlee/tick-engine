@@ -58,22 +58,22 @@ func (m *mockScheduleQuerier) QueryDueSchedules(ctx context.Context, partitionID
 }
 
 type mockOccurrenceWriter struct {
-	insertInTxFn            func(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence) (bool, error)
+	insertInTxFn            func(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence, fencingToken int64) (bool, error)
 	advanceCheckpointInTxFn func(ctx context.Context, tx pgx.Tx, scheduleID string, partitionID int,
-		lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time) error
+		lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time, fencingToken int64) error
 }
 
-func (m *mockOccurrenceWriter) InsertInTx(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence) (bool, error) {
+func (m *mockOccurrenceWriter) InsertInTx(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence, fencingToken int64) (bool, error) {
 	if m.insertInTxFn != nil {
-		return m.insertInTxFn(ctx, tx, occ)
+		return m.insertInTxFn(ctx, tx, occ, fencingToken)
 	}
 	return true, nil
 }
 
 func (m *mockOccurrenceWriter) AdvanceCheckpointInTx(ctx context.Context, tx pgx.Tx, scheduleID string, partitionID int,
-	lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time) error {
+	lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time, fencingToken int64) error {
 	if m.advanceCheckpointInTxFn != nil {
-		return m.advanceCheckpointInTxFn(ctx, tx, scheduleID, partitionID, lastFireTime, nextFireTime, materializedAt)
+		return m.advanceCheckpointInTxFn(ctx, tx, scheduleID, partitionID, lastFireTime, nextFireTime, materializedAt, fencingToken)
 	}
 	return nil
 }
@@ -221,7 +221,7 @@ func TestMaterializer_NoDueSchedules(t *testing.T) {
 
 	var occInserted bool
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
 			occInserted = true
 			return true, nil
 		},
@@ -279,11 +279,11 @@ func TestMaterializer_BasicCronMaterialization(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence, _ int64) (bool, error) {
 			occInserted = occ
 			return true, nil
 		},
-		advanceCheckpointInTxFn: func(_ context.Context, _ pgx.Tx, _ string, _ int, _ time.Time, _ *time.Time, _ time.Time) error {
+		advanceCheckpointInTxFn: func(_ context.Context, _ pgx.Tx, _ string, _ int, _ time.Time, _ *time.Time, _ time.Time, _ int64) error {
 			checkpointAdvanced = true
 			return nil
 		},
@@ -366,7 +366,7 @@ func TestMaterializer_MisfireSkip(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence, _ int64) (bool, error) {
 			occurrences = append(occurrences, occ)
 			return true, nil
 		},
@@ -435,7 +435,7 @@ func TestMaterializer_MisfireClamp(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence, _ int64) (bool, error) {
 			occurrences = append(occurrences, occ)
 			return true, nil
 		},
@@ -512,7 +512,7 @@ func TestMaterializer_DuplicateOccurrence(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
 			// Return false to indicate duplicate.
 			return false, nil
 		},
@@ -596,10 +596,10 @@ func TestMaterializer_OneTimeCompletion(t *testing.T) {
 
 	var checkpointNextFire *time.Time
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
 			return true, nil
 		},
-		advanceCheckpointInTxFn: func(_ context.Context, _ pgx.Tx, _ string, _ int, _ time.Time, nextFire *time.Time, _ time.Time) error {
+		advanceCheckpointInTxFn: func(_ context.Context, _ pgx.Tx, _ string, _ int, _ time.Time, nextFire *time.Time, _ time.Time, _ int64) error {
 			checkpointNextFire = nextFire
 			return nil
 		},
@@ -741,7 +741,7 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, occ *domain.Occurrence, _ int64) (bool, error) {
 			occurrences = append(occurrences, occ)
 			return true, nil
 		},
@@ -798,7 +798,7 @@ func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
 	}
 
 	occWriter := &mockOccurrenceWriter{
-		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence) (bool, error) {
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
 			return true, nil
 		},
 	}
@@ -991,5 +991,131 @@ func TestProcessSchedule_DepthTrackerUsed(t *testing.T) {
 	// The exact count depends on timing relative to minute boundaries.
 	if depth < 1 {
 		t.Errorf("expected tracker depth >= 1 for tenant %s, got %d", tenantID, depth)
+	}
+}
+
+// --- Fencing tests ---
+
+func TestMaterializer_StaleFencingTokenSkipsGracefully(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	var jobCreated bool
+	var staleTokenNotified bool
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	occWriter := &mockOccurrenceWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, _ int64) (bool, error) {
+			// Simulate stale fencing token rejection from repository.
+			return false, partition.ErrStaleFencingToken
+		},
+	}
+
+	jobWriter := &mockJobWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Job) (bool, error) {
+			jobCreated = true
+			return true, nil
+		},
+	}
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 100}}
+			},
+			onStaleTokenFn: func(partitionID int) {
+				staleTokenNotified = true
+			},
+		},
+		querier,
+		occWriter,
+		jobWriter,
+		&mockTxBeginner{},
+		nil, // no dispatcher
+		nil, // no notifier
+		nil, // no bpChecker
+		nil, // no depthTracker
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	// processSchedule should return nil (not error) when stale token detected.
+	if jobCreated {
+		t.Error("expected NO job to be created when fencing token is stale")
+	}
+	if !staleTokenNotified {
+		t.Error("expected OnStaleToken to be called on partition owner")
+	}
+}
+
+func TestMaterializer_FencingTokenPassedToWriter(t *testing.T) {
+	now := time.Now().UTC()
+	lastFire := now.Add(-90 * time.Second)
+	def, state := makeCronSchedule("* * * * *", &lastFire)
+
+	nft := now.Add(-30 * time.Second)
+	state.NextFireTime = &nft
+
+	var capturedInsertToken int64
+	var capturedCheckpointToken int64
+
+	querier := &mockScheduleQuerier{
+		queryDueSchedulesFn: func(_ context.Context, _ int, _ time.Time, _ int) ([]*repository.DueSchedule, error) {
+			return []*repository.DueSchedule{
+				{Definition: def, State: state},
+			}, nil
+		},
+	}
+
+	occWriter := &mockOccurrenceWriter{
+		insertInTxFn: func(_ context.Context, _ pgx.Tx, _ *domain.Occurrence, fencingToken int64) (bool, error) {
+			capturedInsertToken = fencingToken
+			return true, nil
+		},
+		advanceCheckpointInTxFn: func(_ context.Context, _ pgx.Tx, _ string, _ int, _ time.Time, _ *time.Time, _ time.Time, fencingToken int64) error {
+			capturedCheckpointToken = fencingToken
+			return nil
+		},
+	}
+
+	m := NewMaterializer(defaultConfig(),
+		&mockPartitionOwner{
+			ownedPartitionsFn: func() []partition.OwnedPartition {
+				return []partition.OwnedPartition{{PartitionID: 1, FencingToken: 42}}
+			},
+			fencingTokenFn: func(_ int) (int64, bool) {
+				return 42, true
+			},
+		},
+		querier,
+		occWriter,
+		&mockJobWriter{},
+		&mockTxBeginner{},
+		nil, // no dispatcher
+		nil, // no notifier
+		nil, // no bpChecker
+		nil, // no depthTracker
+		testLogger(),
+	)
+
+	m.tick(context.Background())
+
+	if capturedInsertToken != 42 {
+		t.Errorf("expected InsertInTx to receive fencingToken=42, got %d", capturedInsertToken)
+	}
+	if capturedCheckpointToken != 42 {
+		t.Errorf("expected AdvanceCheckpointInTx to receive fencingToken=42, got %d", capturedCheckpointToken)
 	}
 }

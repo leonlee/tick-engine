@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -29,10 +30,12 @@ type ScheduleQuerier interface {
 }
 
 // OccurrenceWriter inserts occurrences and advances checkpoints.
+// All write methods accept a fencingToken parameter for SQL-level fencing
+// against partition_leases, preventing stale-node split-brain writes.
 type OccurrenceWriter interface {
-	InsertInTx(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence) (bool, error)
+	InsertInTx(ctx context.Context, tx pgx.Tx, occ *domain.Occurrence, fencingToken int64) (bool, error)
 	AdvanceCheckpointInTx(ctx context.Context, tx pgx.Tx, scheduleID string, partitionID int,
-		lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time) error
+		lastFireTime time.Time, nextFireTime *time.Time, materializedAt time.Time, fencingToken int64) error
 }
 
 // JobWriter inserts jobs for materialized occurrences.
@@ -176,7 +179,7 @@ func (m *Materializer) tick(ctx context.Context) {
 // processPartition queries and processes due schedules for a partition.
 func (m *Materializer) processPartition(ctx context.Context, partitionID int, now time.Time) error {
 	// Check fencing token: if not owned, skip.
-	_, ok := m.owner.FencingToken(partitionID)
+	fencingToken, ok := m.owner.FencingToken(partitionID)
 	if !ok {
 		return nil
 	}
@@ -187,7 +190,7 @@ func (m *Materializer) processPartition(ctx context.Context, partitionID int, no
 	}
 
 	for _, due := range schedules {
-		if err := m.processSchedule(ctx, due.Definition, due.State, now); err != nil {
+		if err := m.processSchedule(ctx, due.Definition, due.State, now, fencingToken); err != nil {
 			m.logger.Error("schedule processing error",
 				"schedule_id", due.Definition.ID.String(),
 				"partition_id", partitionID,
@@ -202,11 +205,14 @@ func (m *Materializer) processPartition(ctx context.Context, partitionID int, no
 
 // processSchedule computes occurrences, applies misfire policy, and
 // creates occurrence+job records atomically in a single transaction.
+// The fencingToken is passed through to all write operations for SQL-level
+// fencing against partition_leases.
 func (m *Materializer) processSchedule(
 	ctx context.Context,
 	def *domain.ScheduleDefinition,
 	state *domain.ScheduleState,
 	now time.Time,
+	fencingToken int64,
 ) error {
 	// Enrich context with correlation fields for structured logging.
 	ctx = observability.WithCorrelation(ctx,
@@ -270,9 +276,18 @@ func (m *Materializer) processSchedule(
 	for i, decision := range decisions {
 		occ := m.buildOccurrence(def, decision, occurrences[i])
 
-		// Insert occurrence (idempotent via dedupe_key).
-		inserted, err := m.occWriter.InsertInTx(ctx, tx, occ)
+		// Insert occurrence (idempotent via dedupe_key, fenced via partition_leases).
+		inserted, err := m.occWriter.InsertInTx(ctx, tx, occ, fencingToken)
 		if err != nil {
+			if errors.Is(err, partition.ErrStaleFencingToken) {
+				logger.Warn("stale fencing token detected, skipping partition",
+					"partition_id", def.PartitionID,
+					"stale_token", fencingToken,
+				)
+				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
+				m.owner.OnStaleToken(def.PartitionID)
+				return nil
+			}
 			return fmt.Errorf("insert occurrence: %w", err)
 		}
 
@@ -319,8 +334,17 @@ func (m *Materializer) processSchedule(
 	// Handle one-time schedule completion.
 	if def.Type == "one_time" {
 		nextFireTime = nil
-		// Archive the schedule within the transaction.
-		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID); err != nil {
+		// Archive the schedule within the transaction (fenced).
+		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
+			if errors.Is(err, partition.ErrStaleFencingToken) {
+				logger.Warn("stale fencing token detected during archive, skipping partition",
+					"partition_id", def.PartitionID,
+					"stale_token", fencingToken,
+				)
+				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
+				m.owner.OnStaleToken(def.PartitionID)
+				return nil
+			}
 			return fmt.Errorf("archive one-time schedule: %w", err)
 		}
 	}
@@ -328,21 +352,48 @@ func (m *Materializer) processSchedule(
 	// Handle ends_at: if next_fire_time is past end time, archive.
 	if def.EndAt != nil && nextFireTime != nil && nextFireTime.After(*def.EndAt) {
 		nextFireTime = nil
-		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID); err != nil {
+		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
+			if errors.Is(err, partition.ErrStaleFencingToken) {
+				logger.Warn("stale fencing token detected during archive, skipping partition",
+					"partition_id", def.PartitionID,
+					"stale_token", fencingToken,
+				)
+				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
+				m.owner.OnStaleToken(def.PartitionID)
+				return nil
+			}
 			return fmt.Errorf("archive ended schedule: %w", err)
 		}
 	}
 
 	// Handle ends_at: if end time is already passed and no next fire time, archive.
 	if def.EndAt != nil && nextFireTime == nil && def.Type != "one_time" {
-		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID); err != nil {
+		if err := m.archiveScheduleInTx(ctx, tx, def.ID.String(), def.PartitionID, fencingToken); err != nil {
+			if errors.Is(err, partition.ErrStaleFencingToken) {
+				logger.Warn("stale fencing token detected during archive, skipping partition",
+					"partition_id", def.PartitionID,
+					"stale_token", fencingToken,
+				)
+				observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
+				m.owner.OnStaleToken(def.PartitionID)
+				return nil
+			}
 			return fmt.Errorf("archive ended schedule: %w", err)
 		}
 	}
 
-	// Advance checkpoint.
+	// Advance checkpoint (fenced via JOIN on partition_leases).
 	if err := m.occWriter.AdvanceCheckpointInTx(ctx, tx, def.ID.String(), def.PartitionID,
-		lastFireTime, nextFireTime, now); err != nil {
+		lastFireTime, nextFireTime, now, fencingToken); err != nil {
+		if errors.Is(err, partition.ErrStaleFencingToken) {
+			logger.Warn("stale fencing token detected during checkpoint advance, skipping partition",
+				"partition_id", def.PartitionID,
+				"stale_token", fencingToken,
+			)
+			observability.FencingStaleWrites.WithLabelValues(fmt.Sprintf("%d", def.PartitionID)).Inc()
+			m.owner.OnStaleToken(def.PartitionID)
+			return nil
+		}
 		return fmt.Errorf("advance checkpoint: %w", err)
 	}
 
@@ -456,16 +507,22 @@ func (m *Materializer) computeNextFireTime(
 }
 
 // archiveScheduleInTx transitions a schedule to archived state within a transaction.
-// Uses direct SQL UPDATE (not domain TransitionTo) since the DB is the source of truth.
-func (m *Materializer) archiveScheduleInTx(ctx context.Context, tx pgx.Tx, scheduleID string, partitionID int) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE schedule_states
+// Uses a JOIN against partition_leases for SQL-level fencing.
+// Returns partition.ErrStaleFencingToken if the token is stale.
+func (m *Materializer) archiveScheduleInTx(ctx context.Context, tx pgx.Tx, scheduleID string, partitionID int, fencingToken int64) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE schedule_states ss
 		SET state = 'archived', next_fire_time = NULL, updated_at = NOW()
-		WHERE schedule_id = $1 AND partition_id = $2`,
-		scheduleID, partitionID,
+		FROM partition_leases pl
+		WHERE ss.schedule_id = $1 AND ss.partition_id = $2
+		  AND pl.partition_id = $2 AND pl.fencing_token = $3`,
+		scheduleID, partitionID, fencingToken,
 	)
 	if err != nil {
 		return fmt.Errorf("archive schedule state: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return partition.ErrStaleFencingToken
 	}
 	return nil
 }
