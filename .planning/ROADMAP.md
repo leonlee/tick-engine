@@ -61,11 +61,11 @@ See: milestones/v1.1-ROADMAP.md for full details
   1. Recovery scanner dispatches a recovered job using the schedule's configured RetryConfig (not the default policy) -- verified by test asserting non-default retry values propagate through recovery
   2. Materializer inserts occurrences via FencedExec (WHERE fencing_token = $current) so a stale node's writes are rejected at the SQL level -- verified by test showing stale token insert returns 0 rows affected
   3. Occurrences table has a `version` column and the repository read/write path round-trips the domain model's Version field -- verified by migration presence and test asserting Version survives store round-trip
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 14-01: TBD
-- [ ] 14-02: TBD
+- [ ] 14-01-PLAN.md — Recovery RetryConfig propagation (RECOV-01)
+- [ ] 14-02-PLAN.md — Materializer SQL-level fencing + occurrences version column (RECOV-02, RECOV-03)
 
 ### Phase 15: Concurrency & Shutdown Safety
 **Goal**: All goroutine access patterns are race-free and background goroutines join cleanly on shutdown
@@ -119,6 +119,6 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 11. History API | v1.1 | 2/2 | Complete | 2026-02-26 |
 | 12. Data Retention | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
-| 14. Recovery & Fencing Correctness | v1.2 | 0/? | Not started | - |
+| 14. Recovery & Fencing Correctness | v1.2 | 0/2 | Planned | - |
 | 15. Concurrency & Shutdown Safety | v1.2 | 0/? | Not started | - |
 | 16. Dispatch Unification | v1.2 | 0/? | Not started | - |
