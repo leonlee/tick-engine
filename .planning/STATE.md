@@ -6,9 +6,9 @@ status: unknown
 last_updated: "2026-02-26T11:21:03.142Z"
 progress:
   total_phases: 8
-  completed_phases: 7
+  completed_phases: 8
   total_plans: 19
-  completed_plans: 20
+  completed_plans: 21
 ---
 
 # Project State
@@ -22,12 +22,12 @@ See: .planning/PROJECT.md (updated 2026-02-24)
 
 ## Current Position
 
-Phase: 12 of 12 (Data Retention) -- Plan 1/2 Complete
-Plan: 1 of 2
-Status: Executing Phase 12
-Last activity: 2026-02-27 -- Completed 12-01-PLAN.md (Data retention foundation: config, store, migration, metrics)
+Phase: 12 of 12 (Data Retention) -- Plan 2/2 Complete
+Plan: 2 of 2
+Status: Phase 12 Complete -- v1.1 Milestone Complete
+Last activity: 2026-02-27 -- Completed 12-02-PLAN.md (Reaper lifecycle with lease-based leader election and main.go wiring)
 
-Progress: v1.0 [##########] 100% | v1.1 [#########.] ~95%
+Progress: v1.0 [##########] 100% | v1.1 [##########] 100%
 
 ## Performance Metrics
 
@@ -37,9 +37,9 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~95%
 - Total execution time: 1.78 hours
 
 **v1.1 Velocity:**
-- Total plans completed: 19
-- Average duration: 5.1min
-- Total execution time: 1.66 hours
+- Total plans completed: 20
+- Average duration: 5.0min
+- Total execution time: 1.73 hours
 
 **By Phase (v1.1):**
 
@@ -52,7 +52,7 @@ Progress: v1.0 [##########] 100% | v1.1 [#########.] ~95%
 | 9.1 - Integration & Metrics Polish | 3/3 | 22min | 7.3min |
 | 10 - Backpressure | 2/2 | 17min | 8.5min |
 | 11 - History API | 2/2 | 6min | 3min |
-| 12 - Data Retention | 1/2 | 4min | 4min |
+| 12 - Data Retention | 2/2 | 8min | 4min |
 
 ## Accumulated Context
 
@@ -123,6 +123,9 @@ v1.1 architectural constraints:
 - [Phase 12]: Batched DELETE uses IN (SELECT ... LIMIT) pattern for bounded memory and lock duration
 - [Phase 12]: Runs purged before jobs to respect FK constraint (runs -> jobs)
 - [Phase 12]: entity_type added to AllowedLabels for retention metrics (bounded: 5 entity types)
+- [Phase 12]: AcquireNamed parameterizes resource_type/resource_id for non-partition singleton coordination
+- [Phase 12]: Reaper shutdown after DAG sweep, before recovery scanner (uses leases, must stop before lease manager)
+- [Phase 12]: No immediate startup purge; ticker fires after first PurgeInterval elapses
 
 ### Pending Todos
 
@@ -142,5 +145,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-27
-Stopped at: Completed 12-01-PLAN.md (Data retention foundation)
-Next step: Execute 12-02-PLAN.md (Reaper lifecycle)
+Stopped at: Completed 12-02-PLAN.md (Reaper lifecycle) -- Phase 12 complete, v1.1 milestone complete
+Next step: All v1.1 phases complete

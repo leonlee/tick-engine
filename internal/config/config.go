@@ -382,7 +382,19 @@ func (c *Config) applyDefaults() error {
 		c.Backpressure.MinHoldTime = 10 * time.Second
 	}
 
-	// Retention defaults (TTL=0 means "never delete", which is valid)
+	// Retention defaults.
+	// Operational parameters default to sane values.
+	// TTL fields default to recommended values but TTL=0 means "never delete"
+	// (disabled). To allow explicit TTL=0, we only default when the entire
+	// retention section is unconfigured (all fields zero).
+	retentionUnconfigured := c.Retention.PurgeInterval == 0 &&
+		c.Retention.BatchSize == 0 &&
+		c.Retention.MaxBatchesPerCycle == 0 &&
+		c.Retention.BatchSleepMs == 0 &&
+		c.Retention.JobTTL == 0 &&
+		c.Retention.DeadLetterTTL == 0 &&
+		c.Retention.AuditLogTTL == 0
+
 	if c.Retention.PurgeInterval == 0 {
 		c.Retention.PurgeInterval = 1 * time.Hour
 	}
@@ -395,14 +407,13 @@ func (c *Config) applyDefaults() error {
 	if c.Retention.BatchSleepMs == 0 {
 		c.Retention.BatchSleepMs = 100
 	}
-	if c.Retention.JobTTL == 0 {
-		c.Retention.JobTTL = 720 * time.Hour // 30 days
-	}
-	if c.Retention.DeadLetterTTL == 0 {
-		c.Retention.DeadLetterTTL = 2160 * time.Hour // 90 days
-	}
-	if c.Retention.AuditLogTTL == 0 {
-		c.Retention.AuditLogTTL = 8760 * time.Hour // 365 days
+	// TTL fields: only apply defaults when the entire retention section is
+	// unconfigured. When the user has touched any retention field, TTL=0
+	// is treated as "disabled" (no purging for that entity type).
+	if retentionUnconfigured {
+		c.Retention.JobTTL = 720 * time.Hour       // 30 days
+		c.Retention.DeadLetterTTL = 2160 * time.Hour  // 90 days
+		c.Retention.AuditLogTTL = 8760 * time.Hour    // 365 days
 	}
 
 	// Cluster defaults
