@@ -1,0 +1,60 @@
+# Requirements: Tick Engine
+
+**Defined:** 2026-02-27
+**Core Value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing — correctness over latency.
+
+## v1.2 Requirements
+
+Requirements for tech debt cleanup. Each maps to roadmap phases.
+
+### Recovery & Fencing
+
+- [ ] **RECOV-01**: Recovery scanner dispatches jobs with schedule-configured RetryConfig instead of default policy
+- [ ] **RECOV-02**: Materializer uses SQL-level FencedExec (WHERE fencing_token) instead of pre-check fencing
+- [ ] **RECOV-03**: Occurrences table includes version column matching domain model
+
+### Concurrency & Shutdown
+
+- [ ] **CONC-01**: ExecutorHub field access is race-free — all WS tests pass under `go test -race`
+- [ ] **CONC-02**: DAG sweep and reaper goroutines join cleanly on shutdown via wg.Wait()
+
+### Backpressure & Dispatch
+
+- [ ] **DISP-01**: In-process dispatcher calls QueueDepthTracker.Dec() on job completion
+- [ ] **DISP-02**: In-process and WebSocket dispatch paths share a unified Dispatcher abstraction
+
+## Future Requirements
+
+None — this is a cleanup milestone.
+
+## Out of Scope
+
+| Feature | Reason |
+|---------|--------|
+| New scheduling features | This milestone is strictly tech debt cleanup |
+| Performance optimization | Correctness fixes only, not perf tuning |
+| Additional observability | Metrics/logging already shipped in v1.1 |
+| Control command persistence | Intentionally in-memory (noted in v1.1, not debt) |
+
+## Traceability
+
+Which phases cover which requirements. Updated during roadmap creation.
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| RECOV-01 | — | Pending |
+| RECOV-02 | — | Pending |
+| RECOV-03 | — | Pending |
+| CONC-01 | — | Pending |
+| CONC-02 | — | Pending |
+| DISP-01 | — | Pending |
+| DISP-02 | — | Pending |
+
+**Coverage:**
+- v1.2 requirements: 7 total
+- Mapped to phases: 0
+- Unmapped: 7 ⚠️
+
+---
+*Requirements defined: 2026-02-27*
+*Last updated: 2026-02-27 after initial definition*
