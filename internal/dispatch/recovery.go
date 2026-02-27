@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"math/rand/v2"
 	"time"
@@ -17,6 +18,13 @@ type RecoveryJobStore interface {
 	ClaimQueuedJobs(ctx context.Context, partitionIDs []int, limit int) ([]*domain.Job, error)
 }
 
+// RetryConfigLoader loads the RetryConfig for a schedule.
+// Returns (retryConfig, found, error). If the schedule is not found
+// (deleted), returns (nil, false, nil) -- caller falls back to default.
+type RetryConfigLoader interface {
+	GetRetryConfig(ctx context.Context, scheduleID string) (json.RawMessage, bool, error)
+}
+
 // RecoveryScanner scans acquired partitions for stale running jobs and
 // orphaned queued jobs. Called on partition acquisition/reassignment.
 //
@@ -28,6 +36,7 @@ type RecoveryJobStore interface {
 type RecoveryScanner struct {
 	jobStore         RecoveryJobStore
 	dispatcher       *Dispatcher
+	retryLoader      RetryConfigLoader
 	heartbeatTimeout time.Duration
 	batchSize        int
 	batchPause       time.Duration // Pause between batches to avoid retry storm (Pitfall 2)
@@ -38,6 +47,7 @@ type RecoveryScanner struct {
 func NewRecoveryScanner(
 	jobStore RecoveryJobStore,
 	dispatcher *Dispatcher,
+	retryLoader RetryConfigLoader,
 	heartbeatTimeout time.Duration,
 	batchSize int,
 	logger *slog.Logger,
@@ -51,6 +61,7 @@ func NewRecoveryScanner(
 	return &RecoveryScanner{
 		jobStore:         jobStore,
 		dispatcher:       dispatcher,
+		retryLoader:      retryLoader,
 		heartbeatTimeout: heartbeatTimeout,
 		batchSize:        batchSize,
 		batchPause:       100 * time.Millisecond, // Small pause between batches
@@ -203,10 +214,28 @@ func (rs *RecoveryScanner) reDispatchQueuedJobs(ctx context.Context, partitionID
 				slog.String("job_id", job.ID.String()),
 				slog.Int("partition_id", job.PartitionID),
 			)
+			jobLogger := observability.LogFromContext(jobCtx)
+
+			// Load the schedule's RetryConfig to preserve the owner's retry intent.
+			var retryConfig json.RawMessage
+			if rs.retryLoader != nil {
+				rc, found, err := rs.retryLoader.GetRetryConfig(ctx, job.ScheduleID.String())
+				if err != nil {
+					jobLogger.Warn("failed to load retry config for recovered job, using default retry policy",
+						"error", err,
+					)
+				} else if !found {
+					jobLogger.Warn("schedule not found for recovered job, using default retry policy")
+				} else {
+					retryConfig = rc
+				}
+			}
+
 			// Dispatch each claimed job. The Dispatcher will handle execution.
 			rs.dispatcher.Dispatch(jobCtx, DispatchRequest{
-				Job:        job,
-				HandlerRef: job.HandlerRef,
+				Job:         job,
+				HandlerRef:  job.HandlerRef,
+				RetryConfig: retryConfig,
 			})
 			total++
 		}
