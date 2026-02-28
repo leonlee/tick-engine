@@ -75,11 +75,11 @@ Plans:
   1. All WebSocket tests pass under `go test -race` with zero data race reports -- verified by running full WS test suite with race detector
   2. ExecutorHub field access (connection map, metrics counters) uses proper synchronization -- verified by code inspection showing mutex or channel protection on all shared fields
   3. DAG sweep goroutine and reaper goroutine terminate and are joined via wg.Wait() before Shutdown() returns -- verified by test that calls Shutdown() and asserts no leaked goroutines
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 15-01: TBD
-- [ ] 15-02: TBD
+- [ ] 15-01-PLAN.md -- ExecutorHub channel-based concurrency (CONC-01)
+- [ ] 15-02-PLAN.md -- Shutdown join and goroutine lifecycle (CONC-02)
 
 ### Phase 16: Dispatch Unification
 **Goal**: In-process and WebSocket dispatch share a single abstraction with consistent backpressure tracking
