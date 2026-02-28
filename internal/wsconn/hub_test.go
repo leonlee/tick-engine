@@ -14,7 +14,18 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/tickengine/tick-engine/internal/observability"
+	"go.uber.org/goleak"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m,
+		// Prometheus default gatherer background goroutines.
+		goleak.IgnoreTopFunction("github.com/prometheus/client_golang/prometheus.(*Registry).Gather"),
+		// net/http background goroutines from test servers.
+		goleak.IgnoreTopFunction("net/http.(*Server).Serve"),
+		goleak.IgnoreTopFunction("internal/poll.runtime_pollWait"),
+	)
+}
 
 // testHubConfig returns a HubConfig tuned for fast test execution.
 func testHubConfig() HubConfig {
