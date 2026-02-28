@@ -5,12 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/repository"
 )
+
+// ShutdownTimeoutError is returned when a background goroutine does not
+// terminate within the configured shutdown timeout.
+type ShutdownTimeoutError struct {
+	Component string
+	Timeout   time.Duration
+}
+
+func (e *ShutdownTimeoutError) Error() string {
+	return fmt.Sprintf("%s did not shut down within %s", e.Component, e.Timeout)
+}
 
 // SweepStore abstracts the repository operations needed by the timeout sweep.
 type SweepStore interface {
@@ -28,15 +40,25 @@ type DepTimeoutSweep struct {
 	sweepInterval  time.Duration // Default: 10s
 	completionHook CompletionHook
 	logger         *slog.Logger
+
+	// Shutdown coordination fields.
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	once            sync.Once
+	shutdownTimeout time.Duration // configurable hard timeout, default 30s
 }
 
-// NewDepTimeoutSweep creates a new DepTimeoutSweep.
+// NewDepTimeoutSweep creates a new DepTimeoutSweep. The shutdownTimeout
+// parameter controls how long Shutdown() waits for the Run goroutine to
+// exit before returning ShutdownTimeoutError. If zero, defaults to 30s.
 func NewDepTimeoutSweep(
 	depStore SweepStore,
 	jobUpdater JobStateUpdater,
 	txPool TxBeginner,
 	depTimeoutMs int64,
 	sweepInterval time.Duration,
+	shutdownTimeout time.Duration,
 	hook CompletionHook,
 	logger *slog.Logger,
 ) *DepTimeoutSweep {
@@ -46,20 +68,30 @@ func NewDepTimeoutSweep(
 	if sweepInterval <= 0 {
 		sweepInterval = 10 * time.Second
 	}
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 30 * time.Second
+	}
 	return &DepTimeoutSweep{
-		depStore:       depStore,
-		jobUpdater:     jobUpdater,
-		txPool:         txPool,
-		depTimeoutMs:   depTimeoutMs,
-		sweepInterval:  sweepInterval,
-		completionHook: hook,
-		logger:         logger,
+		depStore:        depStore,
+		jobUpdater:      jobUpdater,
+		txPool:          txPool,
+		depTimeoutMs:    depTimeoutMs,
+		sweepInterval:   sweepInterval,
+		completionHook:  hook,
+		logger:          logger,
+		done:            make(chan struct{}),
+		shutdownTimeout: shutdownTimeout,
 	}
 }
 
-// Run starts the periodic timeout sweep. It blocks until ctx is cancelled.
+// Run starts the periodic timeout sweep. It blocks until ctx is cancelled
+// or Shutdown is called. The done channel is closed when Run returns,
+// signaling goroutine completion to Shutdown.
 func (s *DepTimeoutSweep) Run(ctx context.Context) {
-	ctx = observability.WithCorrelation(ctx,
+	s.ctx, s.cancel = context.WithCancel(ctx)
+	defer close(s.done)
+
+	ctx = observability.WithCorrelation(s.ctx,
 		slog.String("component", "dag_sweep"),
 	)
 	logger := observability.LogFromContext(ctx)
@@ -69,7 +101,7 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
 			expired, err := s.sweep(ctx)
@@ -79,6 +111,23 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 			}
 			s.logger.Debug("dep timeout sweep completed", "expired", expired)
 		}
+	}
+}
+
+// Shutdown cancels the Run goroutine and waits for it to exit. Returns nil
+// on clean join, or *ShutdownTimeoutError if the goroutine does not
+// terminate within the configured shutdown timeout.
+func (s *DepTimeoutSweep) Shutdown() error {
+	s.once.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+	})
+	select {
+	case <-s.done:
+		return nil
+	case <-time.After(s.shutdownTimeout):
+		return &ShutdownTimeoutError{Component: "dag_sweep", Timeout: s.shutdownTimeout}
 	}
 }
 

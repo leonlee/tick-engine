@@ -7,12 +7,25 @@ package retention
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/tickengine/tick-engine/internal/observability"
 	"github.com/tickengine/tick-engine/internal/partition"
 )
+
+// ShutdownTimeoutError is returned when the reaper goroutine does not
+// terminate within the configured shutdown timeout.
+type ShutdownTimeoutError struct {
+	Component string
+	Timeout   time.Duration
+}
+
+func (e *ShutdownTimeoutError) Error() string {
+	return fmt.Sprintf("%s did not shut down within %s", e.Component, e.Timeout)
+}
 
 // LeaseAcquirer abstracts lease acquisition for the reaper.
 // Implemented by *partition.LeaseStore via AcquireNamed.
@@ -31,6 +44,7 @@ type ReaperConfig struct {
 	AuditLogTTL        time.Duration
 	NodeID             string
 	LeaseTTL           time.Duration
+	ShutdownTimeout    time.Duration // How long Shutdown waits before returning error. Default: 30s.
 }
 
 // Reaper runs periodic data retention purge cycles with lease-based
@@ -40,6 +54,12 @@ type Reaper struct {
 	leaseAcq LeaseAcquirer
 	cfg      ReaperConfig
 	logger   *slog.Logger
+
+	// Shutdown coordination fields.
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
 }
 
 // NewReaper creates a new Reaper with the given configuration, store,
@@ -48,18 +68,26 @@ func NewReaper(cfg ReaperConfig, store ReaperStore, leaseAcq LeaseAcquirer, logg
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.ShutdownTimeout <= 0 {
+		cfg.ShutdownTimeout = 30 * time.Second
+	}
 	return &Reaper{
 		store:    store,
 		leaseAcq: leaseAcq,
 		cfg:      cfg,
 		logger:   logger,
+		done:     make(chan struct{}),
 	}
 }
 
-// Run starts the periodic purge loop. It blocks until ctx is cancelled.
-// The first purge fires after PurgeInterval elapses (no immediate startup purge).
+// Run starts the periodic purge loop. It blocks until ctx is cancelled
+// or Shutdown is called. The done channel is closed when Run returns,
+// signaling goroutine completion to Shutdown.
 func (r *Reaper) Run(ctx context.Context) {
-	ctx = observability.WithCorrelation(ctx,
+	r.ctx, r.cancel = context.WithCancel(ctx)
+	defer close(r.done)
+
+	ctx = observability.WithCorrelation(r.ctx,
 		slog.String("component", "retention_reaper"),
 	)
 	logger := observability.LogFromContext(ctx)
@@ -69,12 +97,29 @@ func (r *Reaper) Run(ctx context.Context) {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-r.ctx.Done():
 			logger.Info("retention reaper stopping") // nolint:bare-slog
 			return
 		case <-ticker.C:
 			r.TryPurge(ctx)
 		}
+	}
+}
+
+// Shutdown cancels the Run goroutine and waits for it to exit. Returns nil
+// on clean join, or *ShutdownTimeoutError if the goroutine does not
+// terminate within the configured shutdown timeout.
+func (r *Reaper) Shutdown() error {
+	r.once.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+	})
+	select {
+	case <-r.done:
+		return nil
+	case <-time.After(r.cfg.ShutdownTimeout):
+		return &ShutdownTimeoutError{Component: "retention_reaper", Timeout: r.cfg.ShutdownTimeout}
 	}
 }
 

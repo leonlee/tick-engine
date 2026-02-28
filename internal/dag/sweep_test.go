@@ -68,6 +68,7 @@ func TestSweep_FindsAndTransitionsExpiredJobs(t *testing.T) {
 		sweepStore, jobUpdater, &mockTxBeginner{},
 		1800000, // 30 min in ms
 		10*time.Second,
+		0, // shutdownTimeout: use default (30s)
 		hook,
 		slog.Default(),
 	)
@@ -125,7 +126,7 @@ func TestSweep_SkipsJobWhoseStateChanged(t *testing.T) {
 
 	sweep := NewDepTimeoutSweep(
 		sweepStore, jobUpdater, &mockTxBeginner{},
-		1800000, 10*time.Second, nil, slog.Default(),
+		1800000, 10*time.Second, 0, nil, slog.Default(),
 	)
 
 	expired, err := sweep.sweep(context.Background())
@@ -149,7 +150,7 @@ func TestSweep_CascadesDepFailedViaCompletionHook(t *testing.T) {
 
 	sweep := NewDepTimeoutSweep(
 		sweepStore, jobUpdater, &mockTxBeginner{},
-		1800000, 10*time.Second, hook, slog.Default(),
+		1800000, 10*time.Second, 0, hook, slog.Default(),
 	)
 
 	_, err := sweep.sweep(context.Background())
@@ -183,7 +184,7 @@ func TestSweep_EmptyResult(t *testing.T) {
 
 	sweep := NewDepTimeoutSweep(
 		sweepStore, jobUpdater, &mockTxBeginner{},
-		1800000, 10*time.Second, nil, slog.Default(),
+		1800000, 10*time.Second, 0, nil, slog.Default(),
 	)
 
 	expired, err := sweep.sweep(context.Background())
@@ -205,7 +206,7 @@ func TestSweep_EmptyResult(t *testing.T) {
 func TestSweep_DefaultInterval(t *testing.T) {
 	sweep := NewDepTimeoutSweep(
 		&mockSweepStore{}, &mockJobUpdater{}, &mockTxBeginner{},
-		1800000, 0, nil, nil,
+		1800000, 0, 0, nil, nil,
 	)
 	if sweep.sweepInterval != 10*time.Second {
 		t.Errorf("expected default sweepInterval=10s, got %s", sweep.sweepInterval)
@@ -216,7 +217,7 @@ func TestSweep_RunContextCancellation(t *testing.T) {
 	sweepStore := &mockSweepStore{}
 	sweep := NewDepTimeoutSweep(
 		sweepStore, &mockJobUpdater{}, &mockTxBeginner{},
-		1800000, 50*time.Millisecond, nil, slog.Default(),
+		1800000, 50*time.Millisecond, 0, nil, slog.Default(),
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
