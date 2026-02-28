@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: Tech Debt Cleanup
-status: executing
-last_updated: "2026-02-28T03:52:54Z"
+status: phase-complete
+last_updated: "2026-02-28T03:57:07Z"
 progress:
   total_phases: 2
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 5
-  completed_plans: 4
+  completed_plans: 5
 ---
 
 # Project State
@@ -22,12 +22,12 @@ See: .planning/PROJECT.md (updated 2026-02-27)
 
 ## Current Position
 
-Phase: 15 of 16 (Concurrency & Shutdown Safety)
-Plan: 2 of 2 in current phase
-Status: Executing phase 15
-Last activity: 2026-02-28 -- Completed 15-02 (Goroutine shutdown join)
+Phase: 15 of 16 (Concurrency & Shutdown Safety) -- PHASE COMPLETE
+Plan: 2 of 2 in current phase (PHASE COMPLETE)
+Status: Phase 15 complete
+Last activity: 2026-02-28 -- Completed 15-01 (Hub channel-based concurrency)
 
-Progress: [█████████░] 90%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -42,15 +42,16 @@ Progress: [█████████░] 90%
 - Total execution time: 1.76 hours
 
 **v1.2 Velocity:**
-- Total plans completed: 4
-- Average duration: 4.3min
-- Total execution time: 0.28 hours
+- Total plans completed: 5
+- Average duration: 5.2min
+- Total execution time: 0.43 hours
 
 | Phase | Plan | Duration | Tasks | Files |
 |-------|------|----------|-------|-------|
 | 14 | 01 | 3min | 2 | 3 |
 | 14 | 02 | 6min | 2 | 6 |
 | 14 | 03 | 3min | 2 | 5 |
+| 15 | 01 | 9min | 2 | 5 |
 | 15 | 02 | 5min | 2 | 5 |
 
 ## Accumulated Context
@@ -68,6 +69,9 @@ v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
 - (14-03) ScheduleRetryConfigLoader as standalone struct to keep ScheduleRepository interface lean
 - (14-03) StaleFencingTokenError uses Unwrap() for errors.Is compatibility while carrying current DB token
 - (14-03) handleStaleFencingToken helper consolidates 5 WARN sites with context parameter
+- (15-01) Use h.done channel (not h.ctx) for shutdown signaling in external methods to avoid race on ctx field
+- (15-01) processMessage Register case calls handleRegister directly since it runs inside hub goroutine already
+- (15-01) TestNonBlockingSendOnFullChannel converted to unit-test style to avoid writePump timing dependency
 - (15-02) ShutdownTimeoutError defined per-package (dag, retention) to keep packages independent
 - (15-02) Shutdown uses sync.Once for idempotent cancel; Run() stores ctx/cancel internally
 
@@ -79,7 +83,7 @@ None.
 
 - ~~Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-01
 - ~~Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-02
-- ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15
+- ~~ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15~~ RESOLVED in 15-01
 - ~~DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15~~ RESOLVED in 15-02
 - In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16
 
@@ -92,5 +96,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-02-28
-Stopped at: Completed 15-02-PLAN.md (Goroutine shutdown join)
-Next step: Complete 15-01 (ExecutorHub race fix) or proceed to Phase 16
+Stopped at: Completed 15-01-PLAN.md (Hub channel-based concurrency)
+Next step: Phase 15 complete. Start Phase 16 via /gsd:plan-phase 16
