@@ -435,49 +435,34 @@ func TestAuthRejection(t *testing.T) {
 }
 
 func TestNonBlockingSendOnFullChannel(t *testing.T) {
-	// Create hub with very small channel to test overflow.
-	cfg := testHubConfig()
-	cfg.SendChannelSize = 1
-	auth := NewStaticTokenValidator("test-token")
-	logger := slog.Default()
-	hub := NewExecutorHub(cfg, auth, nil, logger)
+	// Unit test: verify that dispatchHintInternal returns ErrExecutorOverloaded
+	// when the executor's send channel is full. Uses direct method calls to
+	// avoid timing dependencies with writePump draining the channel.
+	hub := NewExecutorHub(testHubConfig(), nil, nil, slog.Default())
+	hub.ctx = context.Background()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go hub.Run(ctx)
-	defer func() {
-		cancel()
-		<-hub.done
-	}()
+	// Create a send channel of size 1 and pre-fill it.
+	sendCh := make(chan []byte, 1)
+	sendCh <- []byte("filler")
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", hub.HandleUpgrade)
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
-	ws := dialWS(t, server, "test-token")
-	defer ws.Close()
-	sendRegister(t, ws, "exec-full", nil, 100)
-	time.Sleep(100 * time.Millisecond)
-
-	// Fill the send channel by dispatching without reading.
-	// Channel size is 1, but the RegisterAck already consumed one slot.
-	// We need to dispatch multiple times to fill it.
-	var overloaded bool
-	for i := 0; i < 10; i++ {
-		hint := &HintMessage{
-			HintID:        "hint-" + string(rune('a'+i)),
-			JobID:         "job-" + string(rune('a'+i)),
-			ScheduleID:    "sched-1",
-			ScheduledTime: "2026-02-25T10:00:00Z",
-		}
-		err := hub.DispatchHint(hint)
-		if err == ErrExecutorOverloaded {
-			overloaded = true
-			break
-		}
+	conn := &ExecutorConn{
+		hub:        hub,
+		executorID: "exec-full",
+		maxConc:    100,
+		inflight:   0,
+		sendCh:     sendCh,
 	}
-	if !overloaded {
-		t.Error("expected ErrExecutorOverloaded when channel is full")
+	hub.executors["exec-full"] = conn
+
+	hint := &HintMessage{
+		HintID:        "hint-full-1",
+		JobID:         "job-full-1",
+		ScheduleID:    "sched-1",
+		ScheduledTime: "2026-02-25T10:00:00Z",
+	}
+	err := hub.dispatchHintInternal(hint)
+	if err != ErrExecutorOverloaded {
+		t.Errorf("expected ErrExecutorOverloaded, got %v", err)
 	}
 }
 

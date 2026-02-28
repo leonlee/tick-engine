@@ -46,24 +46,53 @@ type ResultHandler interface {
 	HandleResult(ctx context.Context, result *ResultMessage) error
 }
 
+// hubRequestType identifies the operation to execute in the hub goroutine.
+type hubRequestType int
+
+const (
+	reqDispatchHint hubRequestType = iota
+	reqDispatchCommand
+	reqDrainExecutor
+	reqConnectedExecutors
+	reqProcessMessage
+)
+
+// hubRequest carries an operation and its payload to the hub goroutine.
+// Only the fields relevant to the reqType are populated per request.
+type hubRequest struct {
+	reqType hubRequestType
+	// Payloads (only one used per request type):
+	hint    *HintMessage    // reqDispatchHint
+	command *ControlCommand // reqDispatchCommand
+	execID  string          // reqDrainExecutor
+	conn    *ExecutorConn   // reqProcessMessage
+	msgData []byte          // reqProcessMessage
+	// Response channels (unbuffered for strict synchronization):
+	errCh  chan error    // reqDispatchHint
+	strsCh chan []string // reqConnectedExecutors
+	doneCh chan struct{} // reqDrainExecutor, reqDispatchCommand, reqProcessMessage
+}
+
 // ExecutorHub manages all connected executor WebSocket connections. It uses a
 // single goroutine (Run) with channel-based communication for thread-safe
 // state mutation. The hub handles registration, deregistration, routing,
-// grace periods, and message dispatch.
+// grace periods, and message dispatch. All external method calls are routed
+// through the hub goroutine via the requests channel to eliminate data races.
 type ExecutorHub struct {
 	config   HubConfig
 	auth     TokenValidator
 	upgrader websocket.Upgrader
 
-	executors    map[string]*ExecutorConn           // executorID -> conn
-	register     chan *ExecutorConn
-	unregister   chan *ExecutorConn
-	inflight     map[string]map[string]time.Time    // executorID -> {hintID -> sentAt}
-	hintTenants  map[string]string                   // hintID -> tenantID (for ack metric labeling)
-	jobTenants   map[string]string                   // jobID -> tenantID (for result tenant_id injection)
-	hintJobs     map[string]string                   // hintID -> jobID (reverse lookup for cleanup)
-	grace        map[string]*graceState             // executorID -> grace period tracker
-	graceExp     chan string                         // executor IDs whose grace period expired
+	executors   map[string]*ExecutorConn        // executorID -> conn
+	register    chan *ExecutorConn
+	unregister  chan *ExecutorConn
+	inflight    map[string]map[string]time.Time // executorID -> {hintID -> sentAt}
+	hintTenants map[string]string               // hintID -> tenantID (for ack metric labeling)
+	jobTenants  map[string]string               // jobID -> tenantID (for result tenant_id injection)
+	hintJobs    map[string]string               // hintID -> jobID (reverse lookup for cleanup)
+	grace       map[string]*graceState          // executorID -> grace period tracker
+	graceExp    chan string                      // executor IDs whose grace period expired
+	requests    chan hubRequest                  // unified request channel for external method calls
 
 	resultHandler ResultHandler
 	logger        *slog.Logger
@@ -96,6 +125,7 @@ func NewExecutorHub(cfg HubConfig, auth TokenValidator, resultHandler ResultHand
 		hintJobs:      make(map[string]string),
 		grace:         make(map[string]*graceState),
 		graceExp:      make(chan string, 16),
+		requests:      make(chan hubRequest),
 		resultHandler: resultHandler,
 		logger:        logger,
 		done:          make(chan struct{}),
@@ -103,8 +133,8 @@ func NewExecutorHub(cfg HubConfig, auth TokenValidator, resultHandler ResultHand
 }
 
 // Run starts the hub's main event loop. It processes registration,
-// deregistration, and grace period expiry events. It blocks until the context
-// is canceled or Stop() is called.
+// deregistration, grace period expiry, and external method requests. It
+// blocks until the context is canceled or Stop() is called.
 func (h *ExecutorHub) Run(ctx context.Context) {
 	h.ctx, h.cancel = context.WithCancel(ctx)
 	defer close(h.done)
@@ -117,6 +147,8 @@ func (h *ExecutorHub) Run(ctx context.Context) {
 			h.handleUnregister(conn)
 		case executorID := <-h.graceExp:
 			h.handleGraceExpiry(executorID)
+		case req := <-h.requests:
+			h.handleRequest(req)
 		case <-h.ctx.Done():
 			// Shut down: close all connections.
 			for id, conn := range h.executors {
@@ -134,6 +166,26 @@ func (h *ExecutorHub) Run(ctx context.Context) {
 			h.hintJobs = nil
 			return
 		}
+	}
+}
+
+// handleRequest dispatches a hub request to the appropriate internal handler
+// and sends the response back on the request's response channel.
+func (h *ExecutorHub) handleRequest(req hubRequest) {
+	switch req.reqType {
+	case reqDispatchHint:
+		req.errCh <- h.dispatchHintInternal(req.hint)
+	case reqDispatchCommand:
+		h.dispatchCommandInternal(req.command)
+		req.doneCh <- struct{}{}
+	case reqDrainExecutor:
+		h.drainExecutorInternal(req.execID)
+		req.doneCh <- struct{}{}
+	case reqConnectedExecutors:
+		req.strsCh <- h.connectedExecutorsInternal()
+	case reqProcessMessage:
+		h.processMessage(req.conn, req.msgData)
+		req.doneCh <- struct{}{}
 	}
 }
 
@@ -309,8 +361,9 @@ func (h *ExecutorHub) handleGraceExpiry(executorID string) {
 	)
 }
 
-// processMessage is called by the readPump goroutine for each inbound message.
-// It decodes the WSMessage envelope and dispatches based on type.
+// processMessage decodes the WSMessage envelope and dispatches based on type.
+// It is called within the hub goroutine (via reqProcessMessage) to ensure
+// all shared-state mutations happen in the single hub goroutine.
 func (h *ExecutorHub) processMessage(conn *ExecutorConn, data []byte) {
 	msg, err := DecodeMessage(data)
 	if err != nil {
@@ -328,7 +381,7 @@ func (h *ExecutorHub) processMessage(conn *ExecutorConn, data []byte) {
 		conn.executorID = reg.ExecutorID
 		conn.tags = reg.Tags
 		conn.maxConc = reg.MaxConcurrent
-		h.register <- conn
+		h.handleRegister(conn)
 
 	case MsgTypeHintAck:
 		var ack HintAckMessage
@@ -364,6 +417,7 @@ func (h *ExecutorHub) processMessage(conn *ExecutorConn, data []byte) {
 }
 
 // handleHintAck processes a hint acknowledgment from an executor.
+// Called only from the hub goroutine.
 func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 	h.logger.Debug("hint ack received",
 		"executor_id", conn.executorID,
@@ -411,6 +465,7 @@ func (h *ExecutorHub) handleHintAck(conn *ExecutorConn, ack *HintAckMessage) {
 }
 
 // handleResult processes a job result from an executor.
+// Called only from the hub goroutine.
 func (h *ExecutorHub) handleResult(conn *ExecutorConn, result *ResultMessage) {
 	// Decrement inflight count.
 	if hints, ok := h.inflight[conn.executorID]; ok {
@@ -452,11 +507,27 @@ func (h *ExecutorHub) handleResult(conn *ExecutorConn, result *ResultMessage) {
 	}
 }
 
-// DispatchHint routes a hint to the least-loaded executor. It performs a
-// non-blocking send to the executor's sendCh. Returns ErrNoExecutorAvailable
-// if no executor matches, or ErrExecutorOverloaded if the best executor's
-// channel is full.
+// DispatchHint routes a hint to the least-loaded executor. It sends the
+// request through the hub goroutine for race-free shared-state access.
+// Returns ErrNoExecutorAvailable if no executor matches, or
+// ErrExecutorOverloaded if the best executor's channel is full.
 func (h *ExecutorHub) DispatchHint(hint *HintMessage) error {
+	req := hubRequest{
+		reqType: reqDispatchHint,
+		hint:    hint,
+		errCh:   make(chan error),
+	}
+	select {
+	case h.requests <- req:
+		return <-req.errCh
+	case <-h.done:
+		return context.Canceled
+	}
+}
+
+// dispatchHintInternal is the hub-goroutine-only implementation of DispatchHint.
+// It routes a hint to the least-loaded executor with a non-blocking send.
+func (h *ExecutorHub) dispatchHintInternal(hint *HintMessage) error {
 	conn, err := h.routeHint(hint)
 	if err != nil {
 		return err
@@ -508,6 +579,7 @@ func (h *ExecutorHub) DispatchHint(hint *HintMessage) error {
 // routeHint selects the least-loaded executor that matches the hint's
 // requirements. It skips draining executors, those at capacity, and those
 // with stale capacity reports (>2x PingInterval since last report).
+// Called only from the hub goroutine.
 func (h *ExecutorHub) routeHint(hint *HintMessage) (*ExecutorConn, error) {
 	var best *ExecutorConn
 	bestLoad := int(^uint(0) >> 1) // max int
@@ -539,10 +611,25 @@ func (h *ExecutorHub) routeHint(hint *HintMessage) (*ExecutorConn, error) {
 	return best, nil
 }
 
-// DispatchCommand sends a control command to connected executors.
-// If TargetType is "executor", only the targeted executor receives it.
-// Otherwise, all connected executors receive the command.
+// DispatchCommand sends a control command to connected executors via the hub
+// goroutine. If TargetType is "executor", only the targeted executor receives
+// it. Otherwise, all connected executors receive the command.
 func (h *ExecutorHub) DispatchCommand(cmd *ControlCommand) {
+	req := hubRequest{
+		reqType: reqDispatchCommand,
+		command: cmd,
+		doneCh:  make(chan struct{}),
+	}
+	select {
+	case h.requests <- req:
+		<-req.doneCh
+	case <-h.done:
+	}
+}
+
+// dispatchCommandInternal is the hub-goroutine-only implementation of
+// DispatchCommand.
+func (h *ExecutorHub) dispatchCommandInternal(cmd *ControlCommand) {
 	data, err := EncodeMessage(MsgTypeCommand, cmd)
 	if err != nil {
 		h.logger.Error("failed to encode command", "error", err, "command_id", cmd.CommandID)
@@ -576,9 +663,25 @@ func (h *ExecutorHub) DispatchCommand(cmd *ControlCommand) {
 	}
 }
 
-// DrainExecutor marks an executor (or all executors) as draining. Draining
-// executors are skipped by routeHint but continue to process in-flight work.
+// DrainExecutor marks an executor (or all executors) as draining via the hub
+// goroutine. Draining executors are skipped by routeHint but continue to
+// process in-flight work.
 func (h *ExecutorHub) DrainExecutor(executorID string) {
+	req := hubRequest{
+		reqType: reqDrainExecutor,
+		execID:  executorID,
+		doneCh:  make(chan struct{}),
+	}
+	select {
+	case h.requests <- req:
+		<-req.doneCh
+	case <-h.done:
+	}
+}
+
+// drainExecutorInternal is the hub-goroutine-only implementation of
+// DrainExecutor.
+func (h *ExecutorHub) drainExecutorInternal(executorID string) {
 	if executorID == "" {
 		// Fleet-wide drain.
 		for _, conn := range h.executors {
@@ -593,8 +696,24 @@ func (h *ExecutorHub) DrainExecutor(executorID string) {
 	}
 }
 
-// ConnectedExecutors returns a list of currently connected executor IDs.
+// ConnectedExecutors returns a list of currently connected executor IDs via
+// the hub goroutine for race-free access.
 func (h *ExecutorHub) ConnectedExecutors() []string {
+	req := hubRequest{
+		reqType: reqConnectedExecutors,
+		strsCh:  make(chan []string),
+	}
+	select {
+	case h.requests <- req:
+		return <-req.strsCh
+	case <-h.done:
+		return nil
+	}
+}
+
+// connectedExecutorsInternal is the hub-goroutine-only implementation of
+// ConnectedExecutors.
+func (h *ExecutorHub) connectedExecutorsInternal() []string {
 	ids := make([]string, 0, len(h.executors))
 	for id := range h.executors {
 		ids = append(ids, id)

@@ -58,9 +58,9 @@ func (ec *ExecutorConn) writePump() {
 }
 
 // readPump runs in its own goroutine. It reads messages from the WebSocket
-// connection and dispatches them to the hub. The goroutine exits on any read
-// error (including normal close), at which point it sends the conn to the
-// hub's unregister channel.
+// connection and routes them to the hub goroutine via the requests channel.
+// The goroutine exits on any read error (including normal close), at which
+// point it sends the conn to the hub's unregister channel.
 func (ec *ExecutorConn) readPump() {
 	defer func() {
 		ec.hub.unregister <- ec
@@ -77,7 +77,18 @@ func (ec *ExecutorConn) readPump() {
 		if err != nil {
 			return
 		}
-		ec.hub.processMessage(ec, message)
+		req := hubRequest{
+			reqType: reqProcessMessage,
+			conn:    ec,
+			msgData: message,
+			doneCh:  make(chan struct{}),
+		}
+		select {
+		case ec.hub.requests <- req:
+			<-req.doneCh
+		case <-ec.hub.done:
+			return
+		}
 	}
 }
 
