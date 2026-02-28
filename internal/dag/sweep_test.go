@@ -3,6 +3,7 @@ package dag
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
@@ -236,5 +237,76 @@ func TestSweep_RunContextCancellation(t *testing.T) {
 		// OK: Run exited after context cancellation.
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not exit after context cancellation")
+	}
+}
+
+func TestDepTimeoutSweep_ShutdownJoins(t *testing.T) {
+	sweepStore := &mockSweepStore{}
+	sweep := NewDepTimeoutSweep(
+		sweepStore, &mockJobUpdater{}, &mockTxBeginner{},
+		1800000, 50*time.Millisecond, 0, nil, slog.Default(),
+	)
+
+	go sweep.Run(context.Background())
+
+	// Let it run for a few ticks, then shut down.
+	time.Sleep(100 * time.Millisecond)
+
+	start := time.Now()
+	err := sweep.Shutdown()
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("Shutdown returned unexpected error: %v", err)
+	}
+	// Shutdown should return nearly immediately (well under 2s).
+	if elapsed > 2*time.Second {
+		t.Errorf("Shutdown took %s, expected < 2s", elapsed)
+	}
+}
+
+func TestDepTimeoutSweep_ShutdownTimeout(t *testing.T) {
+	// Create a sweep with a very short shutdown timeout but a Run that
+	// blocks indefinitely (simulating a stuck goroutine). We achieve this
+	// by never calling Run, so done channel is never closed.
+	sweep := &DepTimeoutSweep{
+		done:            make(chan struct{}),
+		shutdownTimeout: 100 * time.Millisecond,
+	}
+
+	start := time.Now()
+	err := sweep.Shutdown()
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected ShutdownTimeoutError, got nil")
+	}
+	var ste *ShutdownTimeoutError
+	if !errors.As(err, &ste) {
+		t.Fatalf("expected *ShutdownTimeoutError, got %T: %v", err, err)
+	}
+	if ste.Component != "dag_sweep" {
+		t.Errorf("expected component 'dag_sweep', got %q", ste.Component)
+	}
+	if elapsed < 80*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Errorf("expected timeout ~100ms, took %s", elapsed)
+	}
+}
+
+func TestDepTimeoutSweep_ShutdownIdempotent(t *testing.T) {
+	sweep := NewDepTimeoutSweep(
+		&mockSweepStore{}, &mockJobUpdater{}, &mockTxBeginner{},
+		1800000, 50*time.Millisecond, 0, nil, slog.Default(),
+	)
+
+	go sweep.Run(context.Background())
+	time.Sleep(100 * time.Millisecond)
+
+	// Multiple Shutdown calls should be safe.
+	if err := sweep.Shutdown(); err != nil {
+		t.Fatalf("first Shutdown returned error: %v", err)
+	}
+	if err := sweep.Shutdown(); err != nil {
+		t.Fatalf("second Shutdown returned error: %v", err)
 	}
 }

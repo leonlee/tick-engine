@@ -372,12 +372,12 @@ func main() {
 		pools.General,                                 // TxBeginner
 		cfg.DAG.DepTimeoutDefault.Milliseconds(),      // default timeout in ms
 		cfg.DAG.SweepInterval,                         // sweep interval
+		30*time.Second,                                // shutdown timeout
 		depResolver,                                   // CompletionHook for cascading
 		logger,
 	)
 
-	sweepCtx, cancelSweep := context.WithCancel(ctx)
-	go depSweep.Run(sweepCtx)
+	go depSweep.Run(ctx)
 	logger.Info("DAG timeout sweep started",
 		"interval", cfg.DAG.SweepInterval,
 		"timeout_default", cfg.DAG.DepTimeoutDefault,
@@ -395,10 +395,10 @@ func main() {
 		AuditLogTTL:        cfg.Retention.AuditLogTTL,
 		NodeID:             cfg.Cluster.NodeID,
 		LeaseTTL:           cfg.Lease.TTL,
+		ShutdownTimeout:    30 * time.Second,
 	}, reaperStore, leaseStore, logger)
 
-	reaperCtx, cancelReaper := context.WithCancel(ctx)
-	go reaper.Run(reaperCtx)
+	go reaper.Run(ctx)
 	logger.Info("retention reaper started",
 		"purge_interval", cfg.Retention.PurgeInterval,
 		"job_ttl", cfg.Retention.JobTTL,
@@ -542,11 +542,15 @@ func main() {
 	logger.Info("dispatcher stopped")
 
 	// Stop DAG timeout sweep (after dispatcher so it can process final cascades).
-	cancelSweep()
+	if err := depSweep.Shutdown(); err != nil {
+		logger.Error("DAG timeout sweep shutdown error", "error", err)
+	}
 	logger.Info("DAG timeout sweep stopped")
 
 	// Stop retention reaper (after dispatcher, before lease manager).
-	cancelReaper()
+	if err := reaper.Shutdown(); err != nil {
+		logger.Error("retention reaper shutdown error", "error", err)
+	}
 	logger.Info("retention reaper stopped")
 
 	// Stop Recovery Scanner.

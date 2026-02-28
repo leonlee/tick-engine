@@ -2,6 +2,7 @@ package retention_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -258,4 +259,83 @@ func TestReaper_MetricsEmitted(t *testing.T) {
 	observability.RetentionRowsDeleted.WithLabelValues("dead_letters")
 	observability.RetentionRowsDeleted.WithLabelValues("audit_log")
 	observability.RetentionRowsDeleted.WithLabelValues("job_dependencies")
+}
+
+func TestReaper_ShutdownJoins(t *testing.T) {
+	store := newMockReaperStore(0)
+	leaseAcq := &mockLeaseAcquirer{}
+	cfg := defaultReaperConfig()
+	cfg.PurgeInterval = 50 * time.Millisecond
+
+	reaper := retention.NewReaper(cfg, store, leaseAcq, nil)
+
+	go reaper.Run(context.Background())
+
+	// Let it run for a few ticks, then shut down.
+	time.Sleep(100 * time.Millisecond)
+
+	start := time.Now()
+	err := reaper.Shutdown()
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("Shutdown returned unexpected error: %v", err)
+	}
+	// Shutdown should return nearly immediately (well under 2s).
+	if elapsed > 2*time.Second {
+		t.Errorf("Shutdown took %s, expected < 2s", elapsed)
+	}
+}
+
+func TestReaper_ShutdownTimeout(t *testing.T) {
+	store := newMockReaperStore(0)
+	leaseAcq := &mockLeaseAcquirer{}
+	cfg := defaultReaperConfig()
+	cfg.PurgeInterval = 1 * time.Hour // Long interval so Run blocks on ticker.
+	cfg.ShutdownTimeout = 100 * time.Millisecond
+
+	reaper := retention.NewReaper(cfg, store, leaseAcq, nil)
+
+	// Do NOT call Run -- done channel is never closed, simulating a stuck goroutine.
+	// Actually, we need to test the timeout path. Since we didn't call Run,
+	// done is never closed. Shutdown calls cancel (which is nil since Run
+	// was never called, but once.Do handles that) and then waits on done.
+
+	start := time.Now()
+	err := reaper.Shutdown()
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected ShutdownTimeoutError, got nil")
+	}
+	var ste *retention.ShutdownTimeoutError
+	if !errors.As(err, &ste) {
+		t.Fatalf("expected *ShutdownTimeoutError, got %T: %v", err, err)
+	}
+	if ste.Component != "retention_reaper" {
+		t.Errorf("expected component 'retention_reaper', got %q", ste.Component)
+	}
+	if elapsed < 80*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Errorf("expected timeout ~100ms, took %s", elapsed)
+	}
+}
+
+func TestReaper_ShutdownIdempotent(t *testing.T) {
+	store := newMockReaperStore(0)
+	leaseAcq := &mockLeaseAcquirer{}
+	cfg := defaultReaperConfig()
+	cfg.PurgeInterval = 50 * time.Millisecond
+
+	reaper := retention.NewReaper(cfg, store, leaseAcq, nil)
+
+	go reaper.Run(context.Background())
+	time.Sleep(100 * time.Millisecond)
+
+	// Multiple Shutdown calls should be safe.
+	if err := reaper.Shutdown(); err != nil {
+		t.Fatalf("first Shutdown returned error: %v", err)
+	}
+	if err := reaper.Shutdown(); err != nil {
+		t.Fatalf("second Shutdown returned error: %v", err)
+	}
 }
