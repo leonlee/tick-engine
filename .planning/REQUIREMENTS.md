@@ -16,7 +16,7 @@ Requirements for tech debt cleanup. Each maps to roadmap phases.
 ### Concurrency & Shutdown
 
 - [ ] **CONC-01**: ExecutorHub field access is race-free — all WS tests pass under `go test -race`
-- [ ] **CONC-02**: DAG sweep and reaper goroutines join cleanly on shutdown via wg.Wait()
+- [x] **CONC-02**: DAG sweep and reaper goroutines join cleanly on shutdown via wg.Wait()
 
 ### Backpressure & Dispatch
 
@@ -46,7 +46,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | RECOV-02 | Phase 14 | Complete |
 | RECOV-03 | Phase 14 | Complete |
 | CONC-01 | Phase 15 | Pending |
-| CONC-02 | Phase 15 | Pending |
+| CONC-02 | Phase 15 | Complete |
 | DISP-01 | Phase 16 | Pending |
 | DISP-02 | Phase 16 | Pending |
 
