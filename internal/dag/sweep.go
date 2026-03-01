@@ -42,9 +42,8 @@ type DepTimeoutSweep struct {
 	logger         *slog.Logger
 
 	// Shutdown coordination fields.
-	ctx             context.Context
-	cancel          context.CancelFunc
-	done            chan struct{}
+	stop            chan struct{} // closed by Shutdown to signal Run
+	done            chan struct{} // closed by Run to signal completion
 	once            sync.Once
 	shutdownTimeout time.Duration // configurable hard timeout, default 30s
 }
@@ -79,6 +78,7 @@ func NewDepTimeoutSweep(
 		sweepInterval:   sweepInterval,
 		completionHook:  hook,
 		logger:          logger,
+		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 		shutdownTimeout: shutdownTimeout,
 	}
@@ -88,10 +88,9 @@ func NewDepTimeoutSweep(
 // or Shutdown is called. The done channel is closed when Run returns,
 // signaling goroutine completion to Shutdown.
 func (s *DepTimeoutSweep) Run(ctx context.Context) {
-	s.ctx, s.cancel = context.WithCancel(ctx)
 	defer close(s.done)
 
-	ctx = observability.WithCorrelation(s.ctx,
+	ctx = observability.WithCorrelation(ctx,
 		slog.String("component", "dag_sweep"),
 	)
 	logger := observability.LogFromContext(ctx)
@@ -101,7 +100,9 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 
 	for {
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
+			return
+		case <-s.stop:
 			return
 		case <-ticker.C:
 			expired, err := s.sweep(ctx)
@@ -118,11 +119,7 @@ func (s *DepTimeoutSweep) Run(ctx context.Context) {
 // on clean join, or *ShutdownTimeoutError if the goroutine does not
 // terminate within the configured shutdown timeout.
 func (s *DepTimeoutSweep) Shutdown() error {
-	s.once.Do(func() {
-		if s.cancel != nil {
-			s.cancel()
-		}
-	})
+	s.once.Do(func() { close(s.stop) })
 	select {
 	case <-s.done:
 		return nil

@@ -270,6 +270,7 @@ func TestDepTimeoutSweep_ShutdownTimeout(t *testing.T) {
 	// blocks indefinitely (simulating a stuck goroutine). We achieve this
 	// by never calling Run, so done channel is never closed.
 	sweep := &DepTimeoutSweep{
+		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 		shutdownTimeout: 100 * time.Millisecond,
 	}

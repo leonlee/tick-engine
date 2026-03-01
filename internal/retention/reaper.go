@@ -56,10 +56,9 @@ type Reaper struct {
 	logger   *slog.Logger
 
 	// Shutdown coordination fields.
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	once   sync.Once
+	stop chan struct{} // closed by Shutdown to signal Run
+	done chan struct{} // closed by Run to signal completion
+	once sync.Once
 }
 
 // NewReaper creates a new Reaper with the given configuration, store,
@@ -76,6 +75,7 @@ func NewReaper(cfg ReaperConfig, store ReaperStore, leaseAcq LeaseAcquirer, logg
 		leaseAcq: leaseAcq,
 		cfg:      cfg,
 		logger:   logger,
+		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
 }
@@ -84,10 +84,9 @@ func NewReaper(cfg ReaperConfig, store ReaperStore, leaseAcq LeaseAcquirer, logg
 // or Shutdown is called. The done channel is closed when Run returns,
 // signaling goroutine completion to Shutdown.
 func (r *Reaper) Run(ctx context.Context) {
-	r.ctx, r.cancel = context.WithCancel(ctx)
 	defer close(r.done)
 
-	ctx = observability.WithCorrelation(r.ctx,
+	ctx = observability.WithCorrelation(ctx,
 		slog.String("component", "retention_reaper"),
 	)
 	logger := observability.LogFromContext(ctx)
@@ -97,7 +96,10 @@ func (r *Reaper) Run(ctx context.Context) {
 
 	for {
 		select {
-		case <-r.ctx.Done():
+		case <-ctx.Done():
+			logger.Info("retention reaper stopping") // nolint:bare-slog
+			return
+		case <-r.stop:
 			logger.Info("retention reaper stopping") // nolint:bare-slog
 			return
 		case <-ticker.C:
@@ -110,11 +112,7 @@ func (r *Reaper) Run(ctx context.Context) {
 // on clean join, or *ShutdownTimeoutError if the goroutine does not
 // terminate within the configured shutdown timeout.
 func (r *Reaper) Shutdown() error {
-	r.once.Do(func() {
-		if r.cancel != nil {
-			r.cancel()
-		}
-	})
+	r.once.Do(func() { close(r.stop) })
 	select {
 	case <-r.done:
 		return nil
