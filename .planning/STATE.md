@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.2
 milestone_name: Tech Debt Cleanup
-status: executing
-last_updated: "2026-03-02T04:59:40Z"
+status: complete
+last_updated: "2026-03-02T05:08:33Z"
 progress:
   total_phases: 3
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 7
-  completed_plans: 6
+  completed_plans: 7
 ---
 
 # Project State
@@ -23,11 +23,11 @@ See: .planning/PROJECT.md (updated 2026-02-27)
 ## Current Position
 
 Phase: 16 of 16 (Dispatch Unification)
-Plan: 1 of 2 in current phase (16-01 complete)
-Status: Executing Phase 16
-Last activity: 2026-03-02 -- Completed 16-01 (Interface & Tracker)
+Plan: 2 of 2 in current phase (16-02 complete)
+Status: Phase 16 Complete -- All v1.2 phases done
+Last activity: 2026-03-02 -- Completed 16-02 (Caller Migration)
 
-Progress: [████████░░] 86%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -42,9 +42,9 @@ Progress: [████████░░] 86%
 - Total execution time: 1.76 hours
 
 **v1.2 Velocity:**
-- Total plans completed: 6
+- Total plans completed: 7
 - Average duration: 5.0min
-- Total execution time: 0.50 hours
+- Total execution time: 0.58 hours
 
 | Phase | Plan | Duration | Tasks | Files |
 |-------|------|----------|-------|-------|
@@ -54,6 +54,7 @@ Progress: [████████░░] 86%
 | 15 | 01 | 9min | 2 | 5 |
 | 15 | 02 | 5min | 2 | 5 |
 | 16 | 01 | 4min | 2 | 4 |
+| 16 | 02 | 5min | 2 | 6 |
 
 ## Accumulated Context
 
@@ -79,6 +80,9 @@ v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
 - (16-01) SetDepthTracker setter pattern preserves backward compatibility -- NewDispatcher signature unchanged
 - (16-01) HintDispatcher narrow interface imports wsconn.HintMessage directly (no type duplication, no circular imports)
 - (16-01) Nil depthTracker falls back to direct Prometheus gauge for backward compatibility
+- (16-02) TxBeginner extracted as separate RecoveryScanner parameter to keep JobDispatcher interface narrow
+- (16-02) Materializer dispatcher field removed entirely (notifier is the only active path since Phase 7)
+- (16-02) Drain goroutine uses WSDispatcher + Dispatcher concretely for transport selection; other callers use abstract interface
 
 ### Pending Todos
 
@@ -101,5 +105,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-03-02
-Stopped at: Completed 16-01-PLAN.md (Interface & Tracker)
-Next step: Execute 16-02-PLAN.md (Caller migration)
+Stopped at: Completed 16-02-PLAN.md (Caller Migration)
+Next step: v1.2 milestone complete -- all phases executed

@@ -49,7 +49,7 @@ See: milestones/v1.1-ROADMAP.md for full details
 
 - [x] **Phase 14: Recovery & Fencing Correctness** - Fix recovery retry policy, materializer fencing, and occurrences schema alignment (completed 2026-02-27)
 - [x] **Phase 15: Concurrency & Shutdown Safety** - Eliminate ExecutorHub data race and ensure clean goroutine shutdown (completed 2026-02-28)
-- [ ] **Phase 16: Dispatch Unification** - Wire QueueDepth tracking for in-process path and unify dispatch abstraction
+- [x] **Phase 16: Dispatch Unification** - Wire QueueDepth tracking for in-process path and unify dispatch abstraction (completed 2026-03-02)
 
 ## Phase Details
 
@@ -121,4 +121,4 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 14. Recovery & Fencing Correctness | 3/3 | Complete    | 2026-02-27 | - |
 | 15. Concurrency & Shutdown Safety | 2/2 | Complete    | 2026-03-02 | - |
-| 16. Dispatch Unification | 1/2 | In Progress|  | - |
+| 16. Dispatch Unification | 2/2 | Complete   | 2026-03-02 | - |
