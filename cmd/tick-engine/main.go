@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,20 +33,6 @@ import (
 type nodeCounter struct{ node *cluster.Node }
 
 func (n *nodeCounter) MemberCount() int { return len(n.node.Members()) }
-
-// dispatcherAdapter adapts the dispatch.Dispatcher to the scheduler.JobDispatcher interface.
-// The materializer passes (ctx, job, handlerRef, retryConfig); the Dispatcher needs a DispatchRequest.
-type dispatcherAdapter struct {
-	d *dispatch.Dispatcher
-}
-
-func (a *dispatcherAdapter) Dispatch(ctx context.Context, job *domain.Job, handlerRef string, retryConfig json.RawMessage) {
-	a.d.Dispatch(ctx, dispatch.DispatchRequest{
-		Job:         job,
-		RetryConfig: retryConfig,
-		HandlerRef:  handlerRef,
-	})
-}
 
 // wsResultHandler bridges WebSocket executor results to the dispatch layer's
 // DB persistence path. It implements wsconn.ResultHandler.
@@ -232,6 +217,10 @@ func main() {
 		MaxConcurrentPerExecutor: cfg.Dispatcher.MaxConcurrentPerExecutor,
 		DeadLetterRetentionDays:  cfg.Dispatcher.DeadLetterRetentionDays,
 	}, jobRepo, runRepo, deadLetterRepo, pools.General, logger)
+	// Inject QueueDepthTracker for consolidated queue depth tracking.
+	if depthTracker != nil {
+		dispatcher.SetDepthTracker(depthTracker)
+	}
 	// NOTE: No handlers registered yet in Phase 5 main.go.
 	// Handlers are registered by application code that imports the tick-engine library.
 	// Example: dispatcher.Register("my-handler", myHandler)
@@ -257,7 +246,8 @@ func main() {
 	retryConfigLoader := repository.NewScheduleRetryConfigLoader(pools.General)
 	recoveryScanner := dispatch.NewRecoveryScanner(
 		jobRepo,
-		dispatcher,
+		dispatcher,       // satisfies dispatch.JobDispatcher
+		pools.General,    // TxBeginner for failStaleJob
 		retryConfigLoader,
 		cfg.Dispatcher.HeartbeatTimeout,
 		cfg.Dispatcher.RecoveryBatchSize,
@@ -336,30 +326,31 @@ func main() {
 	logger.Info("websocket server listening", "addr", cfg.WebSocket.Addr)
 
 	// Dispatch queue drain goroutine: reads DispatchItems from the queue
-	// and routes hints through ExecutorHub. Falls back to in-process
-	// dispatcher when no WebSocket executor is available.
+	// and routes through WSDispatcher (WebSocket) with in-process Dispatcher fallback.
+	// Both implement dispatch.JobDispatcher; this goroutine IS the transport selection logic.
+	wsDispatcher := dispatch.NewWSDispatcher(executorHub, logger)
+
 	drainDone := make(chan struct{})
 	go func() {
 		defer close(drainDone)
 		for item := range dispatchQueue.Chan() {
-			hint := &wsconn.HintMessage{
-				HintID:        domain.NewID().String(),
-				JobID:         item.Job.ID.String(),
-				ScheduleID:    item.Job.ScheduleID.String(),
-				ScheduledTime: item.Job.ScheduledTime.Format(time.RFC3339),
-				TenantID:      item.Job.TenantID.String(),
+			req := dispatch.DispatchRequest{
+				Job:         item.Job,
+				RetryConfig: item.RetryConfig,
+				HandlerRef:  item.HandlerRef,
 			}
-			if err := executorHub.DispatchHint(hint); err != nil {
-				// No executor available: fall back to in-process dispatcher.
+			// Try WebSocket dispatch first; fall back to in-process.
+			if err := wsDispatcher.Dispatch(ctx, req); err != nil {
 				logger.Debug("no ws executor, using in-process dispatch",
 					"job_id", item.Job.ID.String(),
 					"reason", err,
 				)
-				dispatcher.Dispatch(ctx, dispatch.DispatchRequest{
-					Job:         item.Job,
-					RetryConfig: item.RetryConfig,
-					HandlerRef:  item.HandlerRef,
-				})
+				if err := dispatcher.Dispatch(ctx, req); err != nil {
+					logger.Warn("in-process dispatch also failed",
+						"job_id", item.Job.ID.String(),
+						"error", err,
+					)
+				}
 			}
 		}
 	}()
@@ -447,7 +438,7 @@ func main() {
 		BatchSize:        cfg.Scheduler.BatchSize,
 		DefaultGraceMs:   cfg.Scheduler.MisfireGraceMs,
 		MaxCatchupWindow: 24 * time.Hour,
-	}, manager, occRepo, occRepo, jobRepo, pools.General, &dispatcherAdapter{d: dispatcher}, wheelMgr, bpMonitor, depthTracker, logger)
+	}, manager, occRepo, occRepo, jobRepo, pools.General, wheelMgr, bpMonitor, depthTracker, logger)
 
 	go func() {
 		if err := materializer.Run(ctx); err != nil && err != context.Canceled {
