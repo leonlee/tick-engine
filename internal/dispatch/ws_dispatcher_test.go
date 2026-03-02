@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -93,8 +94,8 @@ func TestWSDispatcher_ErrNoExecutorAvailable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	// Verify the original error is wrapped.
-	if !containsError(err, wsconn.ErrNoExecutorAvailable) {
+	// Verify the original error is wrapped (errors.Is traverses %w chain).
+	if !errors.Is(err, wsconn.ErrNoExecutorAvailable) {
 		t.Errorf("error = %v, want wrapping of ErrNoExecutorAvailable", err)
 	}
 }
@@ -111,28 +112,8 @@ func TestWSDispatcher_ErrExecutorOverloaded(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	// Verify the original error is wrapped.
-	if !containsError(err, wsconn.ErrExecutorOverloaded) {
+	// Verify the original error is wrapped (errors.Is traverses %w chain).
+	if !errors.Is(err, wsconn.ErrExecutorOverloaded) {
 		t.Errorf("error = %v, want wrapping of ErrExecutorOverloaded", err)
 	}
-}
-
-// containsError checks if err wraps target using errors.Is.
-func containsError(err, target error) bool {
-	return err != nil && target != nil && err.Error() != "" &&
-		(err == target || containsString(err.Error(), target.Error()))
-}
-
-// containsString checks if s contains substr.
-func containsString(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && findSubstring(s, substr))
-}
-
-func findSubstring(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }
