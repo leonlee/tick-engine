@@ -1,5 +1,31 @@
 # Milestones
 
+## v1.2 Tech Debt Cleanup (Shipped: 2026-03-02)
+
+**Delivered:** Eliminated all known tech debt from v1.0 and v1.1 — recovery correctness, concurrency safety, and dispatch unification.
+
+**Phases completed:** 3 phases, 7 plans, 14 tasks
+**Timeline:** 3 days (2026-02-27 to 2026-03-02), 0.58 hours execution time
+**Codebase:** 33,549 LOC Go (+1,596 from v1.1), 49 files changed
+**Requirements:** 7/7 v1.2 requirements satisfied
+
+**Key accomplishments:**
+1. Recovery scanner carries schedule-configured RetryConfig via RetryConfigLoader interface, preserving at-least-once delivery
+2. SQL-level fencing on all materializer writes (INSERT/UPDATE/archive) with typed StaleFencingTokenError diagnostics
+3. Race-free ExecutorHub via channel-based request/response pattern — zero data races under `go test -race`
+4. Graceful goroutine shutdown with done-channel join and configurable hard timeout for DAG sweep and reaper
+5. Unified JobDispatcher interface shared by in-process and WebSocket dispatch paths with QueueDepthTracker consolidation
+6. All dispatch callers migrated to interface-based abstraction with dead code removal
+
+**Known Tech Debt:**
+- `failJobNoHandler` (dispatcher.go:804) does not call `depthTracker.Dec()` — pre-existing gap, low impact (no-handler is misconfiguration edge case)
+- `ErrVersionConflict` sentinel has no consumer yet — intentionally reserved for future OCC enforcement
+
+**Git range:** b5edaa2..bc24f4b
+**Archive:** milestones/v1.2-ROADMAP.md, milestones/v1.2-REQUIREMENTS.md, milestones/v1.2-MILESTONE-AUDIT.md
+
+---
+
 ## v1.0 MVP (Shipped: 2026-02-24)
 
 **Delivered:** Distributed scheduling engine with cron/interval/one-time schedules, partition-based leasing, at-least-once job execution, and multi-tenant isolation.

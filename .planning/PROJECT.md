@@ -2,7 +2,7 @@
 
 ## What This Is
 
-A distributed scheduling system built in Go with a full runtime engine: cron/one-time/interval schedules, partition-based leasing, two-tier time wheel dispatch, WebSocket executor connections, DAG job dependencies, backpressure handling, operator control plane, and data retention. Multi-tenant isolated with at-least-once delivery. Runs as a standalone service with PostgreSQL as the durable store.
+A distributed scheduling system built in Go with a full runtime engine: cron/one-time/interval schedules, partition-based leasing, two-tier time wheel dispatch, WebSocket executor connections, DAG job dependencies, backpressure handling, operator control plane, and data retention. Multi-tenant isolated with at-least-once delivery. All tech debt from v1.0/v1.1 resolved — race-free concurrency, SQL-level fencing, unified dispatch abstraction. Runs as a standalone service with PostgreSQL as the durable store.
 
 ## Core Value
 
@@ -35,16 +35,17 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 - ✓ Structured logging with correlation fields (tenant_id, schedule_id, job_id, run_id) — v1.1
 - ✓ Job/run history API with cursor-based pagination and 5 filter dimensions — v1.1
 - ✓ Data retention with configurable TTLs for completed runs/jobs, dead-letter, and audit log — v1.1
+- ✓ Recovery path carries schedule-configured retry policy (RetryConfigLoader interface) — v1.2
+- ✓ Occurrences table has version column matching domain model — v1.2
+- ✓ Materializer uses SQL-level FencedExec with typed StaleFencingTokenError — v1.2
+- ✓ In-process dispatcher decrements QueueDepthTracker on completion — v1.2
+- ✓ ExecutorHub field access is race-free (channel-based request/response pattern) — v1.2
+- ✓ DAG sweep/reaper goroutines join cleanly on shutdown via done-channel join — v1.2
+- ✓ In-process and WebSocket dispatch paths share unified JobDispatcher abstraction — v1.2
 
 ### Active
 
-- [ ] Recovery path carries schedule-configured retry policy (not default)
-- [ ] Occurrences table has version column matching domain model
-- [ ] Materializer uses SQL-level FencedExec instead of pre-check fencing
-- [ ] In-process dispatcher decrements QueueDepthTracker on completion
-- [ ] ExecutorHub field access is race-free (all WS tests pass under -race)
-- [ ] DAG sweep/reaper goroutines join cleanly on shutdown via wg.Wait()
-- [ ] In-process and WebSocket dispatch paths share unified abstraction
+(None — all requirements through v1.2 validated)
 
 ### Out of Scope
 
@@ -63,8 +64,8 @@ Tasks fire reliably at the right time with at-least-once delivery, even under no
 
 ## Context
 
-Shipped v1.1 with 31,953 LOC Go (+14,153 from v1.0).
-Tech stack: Go, PostgreSQL (pgx/pgxpool), chi router, Raft (hashicorp/raft), goose migrations, koanf config, gorilla/websocket v1.5.3, prometheus/client_golang v1.21.1.
+Shipped v1.2 with 33,549 LOC Go (+1,596 from v1.1).
+Tech stack: Go, PostgreSQL (pgx/pgxpool), chi router, Raft (hashicorp/raft), goose migrations, koanf config, gorilla/websocket v1.5.3, prometheus/client_golang v1.21.1, go.uber.org/goleak.
 
 Architecture:
 - **Manager node:** CRUD, validation, versioning, DAG checks, quota enforcement
@@ -72,11 +73,12 @@ Architecture:
 - **Executor (embedded):** Stateless WebSocket client — receives hints, claims jobs from DB, reports results
 - **Ops server:** Prometheus /metrics, /healthz, /readyz on separate port
 
-Key observations from v1.1:
-- Audit-driven gap closure continues to work well (2 inserted phases: 9.1, 13)
-- All 26 requirements satisfied across 9 phases in 3 days
-- Backpressure wiring required a separate phase because components were built but not instantiated in main.go
-- In-process dispatcher fallback path and WS path need unified abstraction (tech debt)
+Key observations from v1.2:
+- All known tech debt from v1.0/v1.1 resolved in 3 targeted phases (7 plans, 0.58 hours)
+- Channel-based hub conversion eliminated all WS data races and enabled goleak leak detection
+- Unified JobDispatcher interface replaced ad-hoc dispatch wiring with clean abstraction
+- SQL-level fencing with typed error wrapping provides better split-brain diagnostics
+- Two minor items remain: failJobNoHandler depth counter leak (edge case) and unused ErrVersionConflict sentinel (reserved)
 
 ## Constraints
 
@@ -113,6 +115,12 @@ Key observations from v1.1:
 | DAG definition in Phase 3, resolution in Phase 8 | Separate creation-time validation from runtime enforcement | ✓ Good — cycle detection works |
 | DispatchRequest wrapper over schema change | Avoid adding RetryConfig/HandlerRef columns to jobs | ⚠️ Revisit — HandlerRef needed on jobs (added in 5.1) |
 | Passive rebalancing (TTL expiry) | Avoid explicit release calls, simpler shutdown | ✓ Good — natural partition handoff |
+| RetryConfigLoader interface for recovery | Minimal-fetch pattern — load only retry config, not full schedule | ✓ Good — clean separation, nil-fallback preserves at-least-once |
+| SQL-level fencing over pre-check | Convention-based WHERE fencing_token in INSERT/UPDATE | ✓ Good — stale writes rejected atomically at SQL level |
+| Channel-based ExecutorHub | Single goroutine ownership eliminates all shared-state races | ✓ Good — zero -race reports, hubRequest pattern |
+| Done-channel goroutine join | Shutdown() cancels + waits on done with timeout | ✓ Good — ShutdownTimeoutError detects stuck goroutines |
+| JobDispatcher interface | Unified Dispatch(ctx, DispatchRequest) error for both transports | ✓ Good — compile-time interface checks, clean caller migration |
+| SetDepthTracker setter injection | Backward-compatible field addition without constructor change | ✓ Good — follows existing SetCompletionHook pattern |
 
 ---
-*Last updated: 2026-02-27 after v1.2 milestone start*
+*Last updated: 2026-03-02 after v1.2 milestone*

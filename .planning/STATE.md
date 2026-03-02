@@ -2,8 +2,8 @@
 gsd_state_version: 1.0
 milestone: v1.2
 milestone_name: Tech Debt Cleanup
-status: unknown
-last_updated: "2026-03-02T05:13:01.406Z"
+status: complete
+last_updated: "2026-03-02T15:00:00Z"
 progress:
   total_phases: 3
   completed_phases: 3
@@ -15,17 +15,17 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-02-27)
+See: .planning/PROJECT.md (updated 2026-03-02)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** v1.2 Tech Debt Cleanup -- Phase 16 (Dispatch Unification)
+**Current focus:** v1.2 complete — planning next milestone
 
 ## Current Position
 
 Phase: 16 of 16 (Dispatch Unification)
 Plan: 2 of 2 in current phase (16-02 complete)
-Status: Phase 16 Complete -- All v1.2 phases done
-Last activity: 2026-03-02 -- Completed 16-02 (Caller Migration)
+Status: Milestone v1.2 Complete -- shipped 2026-03-02
+Last activity: 2026-03-02 -- Milestone archived
 
 Progress: [██████████] 100%
 
@@ -63,26 +63,7 @@ Progress: [██████████] 100%
 Decisions are logged in PROJECT.md Key Decisions table.
 v1.0 decisions archived -- see milestones/v1.0-ROADMAP.md for full history.
 v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
-
-- (14-01) RetryConfigLoader uses (json.RawMessage, bool, error) triple for found/not-found/error distinction
-- (14-01) Recovery fallback to nil RetryConfig (system default) on both missing schedule and loader error preserves at-least-once
-- (14-02) Two-step fencing (SELECT EXISTS + INSERT) for occurrence inserts; JOIN-based fencing for UPDATEs
-- (14-02) Stale fencing token handled gracefully at every write site: WARN + metric + OnStaleToken + skip
-- (14-03) ScheduleRetryConfigLoader as standalone struct to keep ScheduleRepository interface lean
-- (14-03) StaleFencingTokenError uses Unwrap() for errors.Is compatibility while carrying current DB token
-- (14-03) handleStaleFencingToken helper consolidates 5 WARN sites with context parameter
-- (15-01) Use h.done channel (not h.ctx) for shutdown signaling in external methods to avoid race on ctx field
-- (15-01) processMessage Register case calls handleRegister directly since it runs inside hub goroutine already
-- (15-01) TestNonBlockingSendOnFullChannel converted to unit-test style to avoid writePump timing dependency
-- (15-02) ShutdownTimeoutError defined per-package (dag, retention) to keep packages independent
-- (15-02) Shutdown uses sync.Once for idempotent cancel; Run() stores ctx/cancel internally
-- (16-01) JobDispatcher interface returns error (not void) enabling callers to react to dispatch failures
-- (16-01) SetDepthTracker setter pattern preserves backward compatibility -- NewDispatcher signature unchanged
-- (16-01) HintDispatcher narrow interface imports wsconn.HintMessage directly (no type duplication, no circular imports)
-- (16-01) Nil depthTracker falls back to direct Prometheus gauge for backward compatibility
-- (16-02) TxBeginner extracted as separate RecoveryScanner parameter to keep JobDispatcher interface narrow
-- (16-02) Materializer dispatcher field removed entirely (notifier is the only active path since Phase 7)
-- (16-02) Drain goroutine uses WSDispatcher + Dispatcher concretely for transport selection; other callers use abstract interface
+v1.2 decisions archived -- see milestones/v1.2-ROADMAP.md for full history.
 
 ### Pending Todos
 
@@ -90,11 +71,12 @@ None.
 
 ### Blockers/Concerns
 
-- ~~Recovery path uses default retry policy instead of schedule-configured (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-01
-- ~~Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-02
-- ~~ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15~~ RESOLVED in 15-01
-- ~~DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15~~ RESOLVED in 15-02
-- ~~In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16~~ RESOLVED in 16-01 (tracker injected via SetDepthTracker, wiring in 16-02)
+All v1.2 blockers resolved:
+- ~~Recovery path uses default retry policy~~ RESOLVED in Phase 14
+- ~~Materializer uses pre-check fencing~~ RESOLVED in Phase 14
+- ~~ExecutorHub field access race~~ RESOLVED in Phase 15
+- ~~DAG sweep/reaper goroutines lack join on shutdown~~ RESOLVED in Phase 15
+- ~~In-process dispatcher bypasses QueueDepthTracker.Dec()~~ RESOLVED in Phase 16
 
 ### Quick Tasks Completed
 
@@ -105,5 +87,5 @@ None.
 ## Session Continuity
 
 Last session: 2026-03-02
-Stopped at: Completed 16-02-PLAN.md (Caller Migration)
-Next step: v1.2 milestone complete -- all phases executed
+Stopped at: Milestone v1.2 archived
+Next step: /gsd:new-milestone for next version
