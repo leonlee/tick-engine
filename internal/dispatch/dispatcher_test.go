@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/oklog/ulid/v2"
 
+	"github.com/tickengine/tick-engine/internal/backpressure"
 	"github.com/tickengine/tick-engine/internal/domain"
 )
 
@@ -926,4 +927,128 @@ var (
 	_ TxBeginner      = (*mockTxBeginner)(nil)
 	_ pgx.Tx          = (*mockTx)(nil)
 	_ ulid.ULID       = domain.NewID() // Verify domain.NewID works.
+	_ JobDispatcher   = (*Dispatcher)(nil)
 )
+
+func TestDispatch_QueueDepthTracker_Success(t *testing.T) {
+	jobStore := &mockJobStore{}
+	runStore := &mockRunStore{}
+	dlStore := &mockDeadLetterStore{}
+	d := newTestDispatcher(jobStore, runStore, dlStore)
+
+	// Create and inject QueueDepthTracker.
+	tracker := backpressure.NewQueueDepthTracker()
+	d.SetDepthTracker(tracker)
+
+	tenantID := domain.NewID()
+
+	// Pre-increment so we can verify Dec was called.
+	tracker.Inc(tenantID.String())
+	if got := tracker.Get(tenantID.String()); got != 1 {
+		t.Fatalf("expected tracker depth 1 after Inc, got %d", got)
+	}
+
+	// Register a successful handler.
+	d.Register("test-handler", HandleFunc(func(ctx context.Context, job *domain.Job) Result {
+		return Result{} // Success: Err is nil.
+	}))
+
+	job := newTestJob()
+	job.TenantID = tenantID
+
+	err := d.Dispatch(context.Background(), DispatchRequest{
+		Job:         job,
+		HandlerRef:  "test-handler",
+		RetryConfig: defaultRetryConfig(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch() returned error: %v", err)
+	}
+
+	// Wait for job to complete.
+	waitForCondition(t, 3*time.Second, "job completed", func() bool {
+		jobStore.mu.Lock()
+		defer jobStore.mu.Unlock()
+		return len(jobStore.completedJobs) > 0
+	})
+
+	// Verify tracker.Dec() was called (depth should be 0 now).
+	waitForCondition(t, 1*time.Second, "tracker decremented", func() bool {
+		return tracker.Get(tenantID.String()) == 0
+	})
+}
+
+func TestDispatch_QueueDepthTracker_DeadLetter(t *testing.T) {
+	// Simulate max attempts exhausted so job goes to dead-letter.
+	jobStore := &mockJobStore{}
+	runStore := &mockRunStore{
+		runs: []*domain.Run{
+			{ID: domain.NewID(), Attempt: 1, State: domain.RunStateAborted},
+			{ID: domain.NewID(), Attempt: 2, State: domain.RunStateAborted},
+		},
+	}
+	dlStore := &mockDeadLetterStore{}
+	d := newTestDispatcher(jobStore, runStore, dlStore)
+
+	// Create and inject QueueDepthTracker.
+	tracker := backpressure.NewQueueDepthTracker()
+	d.SetDepthTracker(tracker)
+
+	tenantID := domain.NewID()
+
+	// Pre-increment so we can verify Dec was called.
+	tracker.Inc(tenantID.String())
+	if got := tracker.Get(tenantID.String()); got != 1 {
+		t.Fatalf("expected tracker depth 1 after Inc, got %d", got)
+	}
+
+	// Register a failing handler.
+	d.Register("test-handler", HandleFunc(func(ctx context.Context, job *domain.Job) Result {
+		return Result{
+			Err:       errors.New("persistent failure"),
+			Code:      "PERSISTENT",
+			Retryable: true,
+		}
+	}))
+
+	job := newTestJob()
+	job.TenantID = tenantID
+
+	err := d.Dispatch(context.Background(), DispatchRequest{
+		Job:         job,
+		HandlerRef:  "test-handler",
+		RetryConfig: defaultRetryConfig(), // max_attempts: 3
+	})
+	if err != nil {
+		t.Fatalf("Dispatch() returned error: %v", err)
+	}
+
+	// Wait for dead-letter.
+	waitForCondition(t, 3*time.Second, "job dead-lettered", func() bool {
+		jobStore.mu.Lock()
+		defer jobStore.mu.Unlock()
+		return len(jobStore.deadLetteredJobs) > 0
+	})
+
+	// Verify tracker.Dec() was called (depth should be 0 now).
+	waitForCondition(t, 1*time.Second, "tracker decremented", func() bool {
+		return tracker.Get(tenantID.String()) == 0
+	})
+}
+
+func TestDispatch_NoHandler_ReturnsError(t *testing.T) {
+	jobStore := &mockJobStore{}
+	runStore := &mockRunStore{}
+	dlStore := &mockDeadLetterStore{}
+	d := newTestDispatcher(jobStore, runStore, dlStore)
+
+	job := newTestJob()
+	err := d.Dispatch(context.Background(), DispatchRequest{
+		Job:         job,
+		HandlerRef:  "unknown-handler",
+		RetryConfig: defaultRetryConfig(),
+	})
+	if err == nil {
+		t.Error("expected error for no handler registered, got nil")
+	}
+}
