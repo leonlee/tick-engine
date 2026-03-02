@@ -747,7 +747,7 @@ func TestRecoveryScanner_FailsStaleJobs(t *testing.T) {
 	dlStore := &mockDeadLetterStore{}
 	d := newTestDispatcher(&recoveryStore.mockJobStore, runStore, dlStore)
 
-	scanner := NewRecoveryScanner(recoveryStore, d, &mockRetryConfigLoader{}, 30*time.Second, 50, nil)
+	scanner := NewRecoveryScanner(recoveryStore, d, d.txPool, &mockRetryConfigLoader{}, 30*time.Second, 50, nil)
 
 	err := scanner.ScanPartitions(context.Background(), []int{1, 2, 3})
 	if err != nil {
@@ -788,7 +788,7 @@ func TestRecoveryScanner_ReDispatchesQueuedJobs(t *testing.T) {
 		return Result{}
 	}))
 
-	scanner := NewRecoveryScanner(recoveryStore, d, &mockRetryConfigLoader{}, 30*time.Second, 50, nil)
+	scanner := NewRecoveryScanner(recoveryStore, d, d.txPool, &mockRetryConfigLoader{}, 30*time.Second, 50, nil)
 
 	err := scanner.ScanPartitions(context.Background(), []int{1, 2, 3})
 	if err != nil {

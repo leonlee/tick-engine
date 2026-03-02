@@ -35,7 +35,8 @@ type RetryConfigLoader interface {
 //   dead node's partitions.
 type RecoveryScanner struct {
 	jobStore         RecoveryJobStore
-	dispatcher       *Dispatcher
+	dispatcher       JobDispatcher
+	txPool           TxBeginner
 	retryLoader      RetryConfigLoader
 	heartbeatTimeout time.Duration
 	batchSize        int
@@ -44,9 +45,13 @@ type RecoveryScanner struct {
 }
 
 // NewRecoveryScanner creates a new RecoveryScanner.
+// The dispatcher is the unified JobDispatcher interface (in-process or WebSocket).
+// The txPool is used by failStaleJob for transaction management, decoupled from
+// the dispatcher to keep the interface narrow.
 func NewRecoveryScanner(
 	jobStore RecoveryJobStore,
-	dispatcher *Dispatcher,
+	dispatcher JobDispatcher,
+	txPool TxBeginner,
 	retryLoader RetryConfigLoader,
 	heartbeatTimeout time.Duration,
 	batchSize int,
@@ -61,6 +66,7 @@ func NewRecoveryScanner(
 	return &RecoveryScanner{
 		jobStore:         jobStore,
 		dispatcher:       dispatcher,
+		txPool:           txPool,
 		retryLoader:      retryLoader,
 		heartbeatTimeout: heartbeatTimeout,
 		batchSize:        batchSize,
@@ -173,7 +179,7 @@ func (rs *RecoveryScanner) failStaleRunningJobs(ctx context.Context, partitionID
 
 // failStaleJob transitions a single stale running job to timed_out.
 func (rs *RecoveryScanner) failStaleJob(ctx context.Context, job *domain.Job) error {
-	tx, err := rs.dispatcher.txPool.Begin(ctx)
+	tx, err := rs.txPool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -231,12 +237,14 @@ func (rs *RecoveryScanner) reDispatchQueuedJobs(ctx context.Context, partitionID
 				}
 			}
 
-			// Dispatch each claimed job. The Dispatcher will handle execution.
-			rs.dispatcher.Dispatch(jobCtx, DispatchRequest{
+			// Dispatch each claimed job. The dispatcher (JobDispatcher) handles execution.
+			if err := rs.dispatcher.Dispatch(jobCtx, DispatchRequest{
 				Job:         job,
 				HandlerRef:  job.HandlerRef,
 				RetryConfig: retryConfig,
-			})
+			}); err != nil {
+				jobLogger.Warn("dispatch failed for recovered job", "error", err)
+			}
 			total++
 		}
 

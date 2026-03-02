@@ -196,7 +196,6 @@ func TestMaterializer_NoOwnedPartitions(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -241,7 +240,6 @@ func TestMaterializer_NoDueSchedules(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -307,7 +305,6 @@ func TestMaterializer_BasicCronMaterialization(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -390,7 +387,6 @@ func TestMaterializer_MisfireSkip(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -459,7 +455,6 @@ func TestMaterializer_MisfireClamp(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -536,7 +531,6 @@ func TestMaterializer_DuplicateOccurrence(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -616,7 +610,6 @@ func TestMaterializer_OneTimeCompletion(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return mTx, nil }},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -658,7 +651,6 @@ func TestMaterializer_StalePartition(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -687,7 +679,6 @@ func TestMaterializer_StopCleanly(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -758,7 +749,6 @@ func TestMaterializer_StructuredMisfireLogging(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher in tests
 		nil, // no notifier in tests
 		nil, // no bpChecker in tests
 		nil, // no depthTracker in tests
@@ -821,7 +811,6 @@ func TestMaterializer_BuildJobSetsHandlerRef(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		nil, // no bpChecker
 		nil, // no depthTracker
@@ -887,7 +876,6 @@ func TestProcessSchedule_BackpressureSuppresses(t *testing.T) {
 		&mockOccurrenceWriter{},
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		bpChecker,
 		nil, // no depthTracker
@@ -938,7 +926,6 @@ func TestProcessSchedule_BackpressureAllows(t *testing.T) {
 		&mockOccurrenceWriter{},
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		bpChecker,
 		nil, // no depthTracker
@@ -977,7 +964,6 @@ func TestProcessSchedule_DepthTrackerUsed(t *testing.T) {
 		&mockOccurrenceWriter{},
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		nil, // no bpChecker
 		tracker,
@@ -1043,7 +1029,6 @@ func TestMaterializer_StaleFencingTokenSkipsGracefully(t *testing.T) {
 		occWriter,
 		jobWriter,
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		nil, // no bpChecker
 		nil, // no depthTracker
@@ -1121,7 +1106,6 @@ func TestMaterializer_FencingTokenPassedToWriter(t *testing.T) {
 		occWriter,
 		&mockJobWriter{},
 		&mockTxBeginner{},
-		nil, // no dispatcher
 		nil, // no notifier
 		nil, // no bpChecker
 		nil, // no depthTracker

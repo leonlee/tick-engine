@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,15 +47,6 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// JobDispatcher is called after job creation to hand off to the execution engine.
-// Per CONTEXT.md: "Direct handoff from materializer."
-// The Dispatch call is non-blocking; the Dispatcher runs execution in a goroutine.
-// HandlerRef and RetryConfig are passed from the ScheduleDefinition so the
-// Dispatcher has them without needing a schedule lookup.
-type JobDispatcher interface {
-	Dispatch(ctx context.Context, job *domain.Job, handlerRef string, retryConfig json.RawMessage)
-}
-
 // PromoterNotifier notifies the wheel system that new jobs have been created
 // for the given partitions. Called by the materializer after committing jobs
 // to DB. The wheel's promoter loads new jobs into the memory wheel for dispatch.
@@ -83,7 +73,6 @@ type Materializer struct {
 	occWriter    OccurrenceWriter
 	jobWriter    JobWriter
 	txPool       TxBeginner
-	dispatcher   JobDispatcher                  // Optional: nil-safe for backward compatibility in tests
 	notifier     PromoterNotifier               // Optional: nil-safe. Phase 7+: jobs flow through wheel.
 	bpChecker    backpressure.QueueDepthChecker  // Optional: nil = no backpressure
 	depthTracker *backpressure.QueueDepthTracker // Optional: nil = use direct gauge (backward compat)
@@ -93,8 +82,6 @@ type Materializer struct {
 }
 
 // NewMaterializer creates a new Materializer service.
-// The dispatcher parameter is optional: if nil, jobs are created but not dispatched
-// (preserving backward compatibility for tests).
 // The notifier parameter is optional: if non-nil, the materializer notifies the
 // wheel system after job creation instead of dispatching directly (Phase 7+).
 // The bpChecker parameter is optional: if non-nil, the materializer checks
@@ -108,7 +95,6 @@ func NewMaterializer(
 	occWriter OccurrenceWriter,
 	jobWriter JobWriter,
 	txPool TxBeginner,
-	dispatcher JobDispatcher,
 	notifier PromoterNotifier,
 	bpChecker backpressure.QueueDepthChecker,
 	depthTracker *backpressure.QueueDepthTracker,
@@ -124,7 +110,6 @@ func NewMaterializer(
 		occWriter:    occWriter,
 		jobWriter:    jobWriter,
 		txPool:       txPool,
-		dispatcher:   dispatcher,
 		notifier:     notifier,
 		bpChecker:    bpChecker,
 		depthTracker: depthTracker,
@@ -377,16 +362,9 @@ func (m *Materializer) processSchedule(
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
-	// AFTER commit: notify promoter OR dispatch directly (backward compat).
+	// AFTER commit: notify promoter so wheel can load new jobs.
 	if m.notifier != nil {
-		// Phase 7: Jobs flow through wheel for dispatch.
-		// Materializer creates jobs in DB; promoter loads them into wheel.
 		m.notifier.NotifyPromotion([]int{def.PartitionID})
-	} else if m.dispatcher != nil {
-		// Pre-Phase 7 path: direct handoff from materializer.
-		for _, job := range createdJobs {
-			m.dispatcher.Dispatch(ctx, job, def.HandlerRef, def.RetryConfig)
-		}
 	}
 
 	return nil

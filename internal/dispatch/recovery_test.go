@@ -68,7 +68,7 @@ func TestRecoveryScanner_PropagatesRetryConfig(t *testing.T) {
 		},
 	}
 
-	scanner := NewRecoveryScanner(recoveryStore, d, retryLoader, 30*time.Second, 50, nil)
+	scanner := NewRecoveryScanner(recoveryStore, d, d.txPool, retryLoader, 30*time.Second, 50, nil)
 
 	err := scanner.ScanPartitions(context.Background(), []int{1, 2, 3})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestRecoveryScanner_FallsBackOnMissingSchedule(t *testing.T) {
 		},
 	}
 
-	scanner := NewRecoveryScanner(recoveryStore, d, retryLoader, 30*time.Second, 50, nil)
+	scanner := NewRecoveryScanner(recoveryStore, d, d.txPool, retryLoader, 30*time.Second, 50, nil)
 
 	err := scanner.ScanPartitions(context.Background(), []int{1})
 	if err != nil {
@@ -192,7 +192,7 @@ func TestRecoveryScanner_FallsBackOnLoaderError(t *testing.T) {
 		},
 	}
 
-	scanner := NewRecoveryScanner(recoveryStore, d, retryLoader, 30*time.Second, 50, nil)
+	scanner := NewRecoveryScanner(recoveryStore, d, d.txPool, retryLoader, 30*time.Second, 50, nil)
 
 	err := scanner.ScanPartitions(context.Background(), []int{1})
 	if err != nil {
