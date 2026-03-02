@@ -120,5 +120,5 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 12. Data Retention | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 14. Recovery & Fencing Correctness | 3/3 | Complete    | 2026-02-27 | - |
-| 15. Concurrency & Shutdown Safety | 2/2 | Complete   | 2026-02-28 | - |
+| 15. Concurrency & Shutdown Safety | 2/2 | Complete    | 2026-03-02 | - |
 | 16. Dispatch Unification | v1.2 | 0/? | Not started | - |
