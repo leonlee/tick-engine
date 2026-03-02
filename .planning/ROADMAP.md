@@ -89,11 +89,11 @@ Plans:
   1. In-process dispatcher calls QueueDepthTracker.Dec() when a job completes -- verified by test showing queue depth counter decrements after in-process job completion
   2. A single Dispatcher interface exists that both in-process and WebSocket dispatch paths implement -- verified by both paths satisfying the same Go interface
   3. Callers (time wheel, recovery scanner) dispatch through the unified interface without knowing which transport is used -- verified by dispatch call sites using the abstraction, not concrete types
-**Plans**: TBD
+**Plans**: 2 plans
 
 Plans:
-- [ ] 16-01: TBD
-- [ ] 16-02: TBD
+- [ ] 16-01-PLAN.md — JobDispatcher interface, QueueDepthTracker injection, WSDispatcher adapter (DISP-01, DISP-02)
+- [ ] 16-02-PLAN.md — Caller migration (RecoveryScanner, Materializer, main.go wiring) (DISP-01, DISP-02)
 
 ## Progress
 
@@ -121,4 +121,4 @@ Phases execute in numeric order: 14 -> 15 -> 16
 | 13. Backpressure & Metrics Wiring | v1.1 | 2/2 | Complete | 2026-02-27 |
 | 14. Recovery & Fencing Correctness | 3/3 | Complete    | 2026-02-27 | - |
 | 15. Concurrency & Shutdown Safety | 2/2 | Complete    | 2026-03-02 | - |
-| 16. Dispatch Unification | v1.2 | 0/? | Not started | - |
+| 16. Dispatch Unification | 1/2 | In Progress|  | - |

@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.2
 milestone_name: Tech Debt Cleanup
-status: unknown
-last_updated: "2026-03-02T01:17:01.547Z"
+status: executing
+last_updated: "2026-03-02T04:59:40Z"
 progress:
-  total_phases: 2
+  total_phases: 3
   completed_phases: 2
-  total_plans: 5
-  completed_plans: 5
+  total_plans: 7
+  completed_plans: 6
 ---
 
 # Project State
@@ -18,16 +18,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-02-27)
 
 **Core value:** Tasks fire reliably at the right time with at-least-once delivery, even under node failures and partition rebalancing
-**Current focus:** v1.2 Tech Debt Cleanup -- Phase 15 (Concurrency & Shutdown Safety)
+**Current focus:** v1.2 Tech Debt Cleanup -- Phase 16 (Dispatch Unification)
 
 ## Current Position
 
-Phase: 15 of 16 (Concurrency & Shutdown Safety) -- PHASE COMPLETE
-Plan: 2 of 2 in current phase (PHASE COMPLETE)
-Status: Phase 15 complete
-Last activity: 2026-02-28 -- Completed 15-01 (Hub channel-based concurrency)
+Phase: 16 of 16 (Dispatch Unification)
+Plan: 1 of 2 in current phase (16-01 complete)
+Status: Executing Phase 16
+Last activity: 2026-03-02 -- Completed 16-01 (Interface & Tracker)
 
-Progress: [██████████] 100%
+Progress: [████████░░] 86%
 
 ## Performance Metrics
 
@@ -42,9 +42,9 @@ Progress: [██████████] 100%
 - Total execution time: 1.76 hours
 
 **v1.2 Velocity:**
-- Total plans completed: 5
-- Average duration: 5.2min
-- Total execution time: 0.43 hours
+- Total plans completed: 6
+- Average duration: 5.0min
+- Total execution time: 0.50 hours
 
 | Phase | Plan | Duration | Tasks | Files |
 |-------|------|----------|-------|-------|
@@ -53,6 +53,7 @@ Progress: [██████████] 100%
 | 14 | 03 | 3min | 2 | 5 |
 | 15 | 01 | 9min | 2 | 5 |
 | 15 | 02 | 5min | 2 | 5 |
+| 16 | 01 | 4min | 2 | 4 |
 
 ## Accumulated Context
 
@@ -74,6 +75,10 @@ v1.1 decisions archived -- see milestones/v1.1-ROADMAP.md for full history.
 - (15-01) TestNonBlockingSendOnFullChannel converted to unit-test style to avoid writePump timing dependency
 - (15-02) ShutdownTimeoutError defined per-package (dag, retention) to keep packages independent
 - (15-02) Shutdown uses sync.Once for idempotent cancel; Run() stores ctx/cancel internally
+- (16-01) JobDispatcher interface returns error (not void) enabling callers to react to dispatch failures
+- (16-01) SetDepthTracker setter pattern preserves backward compatibility -- NewDispatcher signature unchanged
+- (16-01) HintDispatcher narrow interface imports wsconn.HintMessage directly (no type duplication, no circular imports)
+- (16-01) Nil depthTracker falls back to direct Prometheus gauge for backward compatibility
 
 ### Pending Todos
 
@@ -85,7 +90,7 @@ None.
 - ~~Materializer uses pre-check fencing rather than SQL-level FencedExec (tech debt from v1.0) -- Phase 14~~ RESOLVED in 14-02
 - ~~ExecutorHub field access race (6 WS tests fail under -race) -- Phase 15~~ RESOLVED in 15-01
 - ~~DAG sweep/reaper goroutines lack wg.Wait() join on shutdown -- Phase 15~~ RESOLVED in 15-02
-- In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16
+- ~~In-process dispatcher bypasses QueueDepthTracker.Dec() -- Phase 16~~ RESOLVED in 16-01 (tracker injected via SetDepthTracker, wiring in 16-02)
 
 ### Quick Tasks Completed
 
@@ -95,6 +100,6 @@ None.
 
 ## Session Continuity
 
-Last session: 2026-02-28
-Stopped at: Completed 15-01-PLAN.md (Hub channel-based concurrency)
-Next step: Phase 15 complete. Start Phase 16 via /gsd:plan-phase 16
+Last session: 2026-03-02
+Stopped at: Completed 16-01-PLAN.md (Interface & Tracker)
+Next step: Execute 16-02-PLAN.md (Caller migration)

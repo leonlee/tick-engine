@@ -20,8 +20,8 @@ Requirements for tech debt cleanup. Each maps to roadmap phases.
 
 ### Backpressure & Dispatch
 
-- [ ] **DISP-01**: In-process dispatcher calls QueueDepthTracker.Dec() on job completion
-- [ ] **DISP-02**: In-process and WebSocket dispatch paths share a unified Dispatcher abstraction
+- [x] **DISP-01**: In-process dispatcher calls QueueDepthTracker.Dec() on job completion
+- [x] **DISP-02**: In-process and WebSocket dispatch paths share a unified Dispatcher abstraction
 
 ## Future Requirements
 
@@ -47,8 +47,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | RECOV-03 | Phase 14 | Complete |
 | CONC-01 | Phase 15 | Complete |
 | CONC-02 | Phase 15 | Complete |
-| DISP-01 | Phase 16 | Pending |
-| DISP-02 | Phase 16 | Pending |
+| DISP-01 | Phase 16 | Complete |
+| DISP-02 | Phase 16 | Complete |
 
 **Coverage:**
 - v1.2 requirements: 7 total
