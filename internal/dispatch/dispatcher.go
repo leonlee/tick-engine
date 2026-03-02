@@ -13,9 +13,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/oklog/ulid/v2"
 
+	"github.com/tickengine/tick-engine/internal/backpressure"
 	"github.com/tickengine/tick-engine/internal/domain"
 	"github.com/tickengine/tick-engine/internal/observability"
 )
+
+// JobDispatcher is the unified dispatch abstraction. Both in-process and
+// WebSocket dispatch paths implement this interface. Callers (time wheel,
+// recovery scanner) dispatch through it without knowing the transport.
+type JobDispatcher interface {
+	Dispatch(ctx context.Context, req DispatchRequest) error
+}
 
 // JobStore abstracts job repository operations for the Dispatcher.
 type JobStore interface {
@@ -104,6 +112,12 @@ type Dispatcher struct {
 	// Used by DAG resolver to propagate completion to downstream dependents.
 	// Nil-safe: if nil, no hook is called (backward compatible).
 	completionHook CompletionHook
+
+	// depthTracker tracks per-tenant queue depth via atomic counters and syncs
+	// the Prometheus gauge. When non-nil, handleSuccess and handleDeadLetter
+	// call Dec() through the tracker instead of direct gauge manipulation.
+	// Nil = backward-compatible fallback to direct observability.QueueDepth.
+	depthTracker *backpressure.QueueDepthTracker
 }
 
 // CompletionHook is called after a job transitions to a terminal state.
@@ -112,9 +126,19 @@ type CompletionHook interface {
 	OnJobCompleted(ctx context.Context, jobID, scheduleID, tenantID string, finalState domain.State) error
 }
 
+// Compile-time interface check: Dispatcher implements JobDispatcher.
+var _ JobDispatcher = (*Dispatcher)(nil)
+
 // SetCompletionHook configures the DAG completion hook.
 func (d *Dispatcher) SetCompletionHook(hook CompletionHook) {
 	d.completionHook = hook
+}
+
+// SetDepthTracker configures the QueueDepthTracker for consolidated queue
+// depth tracking. When set, handleSuccess and handleDeadLetter use the
+// tracker instead of direct Prometheus gauge calls.
+func (d *Dispatcher) SetDepthTracker(tracker *backpressure.QueueDepthTracker) {
+	d.depthTracker = tracker
 }
 
 // NewDispatcher creates a new Dispatcher with the given configuration and dependencies.
@@ -162,11 +186,10 @@ func (d *Dispatcher) Register(handlerRef string, h Handler) {
 // for later pickup via recovery scan.
 //
 // If per-tenant concurrency limit is exceeded, the job is left queued.
-func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
+func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) error {
 	job := req.Job
 	handlerRef := req.HandlerRef
 	jobID := job.ID.String()
-	scheduleID := job.ScheduleID.String()
 
 	// Look up handler by handlerRef.
 	d.mu.RLock()
@@ -180,7 +203,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 			"handler_ref", handlerRef,
 		)
 		d.failJobNoHandler(ctx, job)
-		return
+		return fmt.Errorf("no handler registered for %q", handlerRef)
 	}
 
 	// Check per-tenant concurrency limit if configured.
@@ -193,7 +216,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 				"error", err,
 			)
 			// On error, leave job queued for later pickup.
-			return
+			return nil
 		}
 		if count >= req.MaxConcurrent {
 			d.logger.Info("tenant concurrency limit reached, leaving job queued",
@@ -202,7 +225,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 				"running", count,
 				"limit", req.MaxConcurrent,
 			)
-			return
+			return nil
 		}
 	}
 
@@ -216,7 +239,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 			"job_id", jobID,
 			"handler_ref", handlerRef,
 		)
-		return
+		return nil
 	}
 
 	// Track the goroutine.
@@ -225,7 +248,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req DispatchRequest) {
 	// Parse retry policy before spawning goroutine.
 	policy := ParseRetryPolicy(req.RetryConfig)
 
+	scheduleID := job.ScheduleID.String()
 	go d.executeJob(ctx, job, handler, policy, scheduleID, handlerRef)
+	return nil
 }
 
 // executeJob is the core execution flow, running in a goroutine.
@@ -512,7 +537,11 @@ func (d *Dispatcher) handleSuccess(ctx context.Context, job *domain.Job, runID *
 	}
 
 	// Decrement queue depth on job completion.
-	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+	if d.depthTracker != nil {
+		d.depthTracker.Dec(job.TenantID.String())
+	} else {
+		observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+	}
 
 	// Notify DAG resolver of successful completion.
 	if d.completionHook != nil {
@@ -680,7 +709,11 @@ func (d *Dispatcher) handleDeadLetter(ctx context.Context, job *domain.Job, resu
 	}
 
 	// Decrement queue depth on dead-letter (terminal state).
-	observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+	if d.depthTracker != nil {
+		d.depthTracker.Dec(job.TenantID.String())
+	} else {
+		observability.QueueDepth.WithLabelValues(job.TenantID.String()).Dec()
+	}
 
 	// Notify DAG resolver of dead-letter completion.
 	if d.completionHook != nil {
